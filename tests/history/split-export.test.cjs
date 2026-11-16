@@ -45,6 +45,10 @@ test('a single extracted session JSON preserves parent relationships regardless 
     assert.deepEqual(H.selectedMessages(parsed)[0].files, ['说明.pdf']);
 });
 
+test('an extracted index gives instructions to choose actual conversation data', () => {
+    assert.throws(() => H.parseConversations('[{"id":"index","title":"test","message_count":2}]'), /这是对话索引.*完整 ZIP.*chat_sessions/);
+});
+
 test('split export rejects duplicate message IDs, missing parents, cycles and a bad last session', async () => {
     const duplicate = session(); duplicate.messages.push({ ...duplicate.messages[0] });
     assert.throws(() => H.parseConversations(JSON.stringify(duplicate)), /重复消息/);

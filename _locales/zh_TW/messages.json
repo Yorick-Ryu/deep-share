@@ -794,5 +794,8 @@
     },
     "acknowledgmentText": {
         "message": "感謝每一位為 DeepShare 提出建議的朋友！許多功能源於使用者的真實需求，讓我們一起提升效率，把省下的時間留給生活。我是獨立開發者 Yorick，致力於用 AI 為大家提升效率，歡迎透過微信 yorick_cn 與我聯絡。"
+    },
+    "historyIndexOnly": {
+        "message": "這是對話索引，不含訊息正文。請匯入完整 ZIP，或 chat_sessions 資料夾中的對話 JSON。"
     }
 }

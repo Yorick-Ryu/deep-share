@@ -4,6 +4,30 @@
     const MAX_BYTES = 256 * 1024 * 1024;
     // Even JSON-escaped control characters stay far below Chrome's 64 MiB limit.
     const TRANSFER_CHUNK_SIZE = 262144;
+    function errorDetails(error) {
+        const message = String(error?.message || '');
+        const codes = [
+            ['INDEX_ONLY', /^这是对话索引/], ['INVALID_JSON', /^对话 JSON 无法读取/], ['EMPTY_ARCHIVE', /^导出包里没有对话/],
+            ['UNSUPPORTED_FORMAT', /^第 \d+ 个对话格式不支持/], ['EMPTY_CONVERSATION', /^第 \d+ 个对话没有可识别的消息/],
+            ['DUPLICATE_CONVERSATION', /^导出包中有重复对话 ID/], ['DUPLICATE_MESSAGE', /^导出包中有重复消息 ID/],
+            ['MISSING_PARENT', /^对话分支不完整/], ['CYCLIC_BRANCH', /^对话分支存在循环/],
+            ['INCOMPLETE_TRANSFER', /^导入数据不完整/], ['DATA_TOO_LARGE', /^(?:对话数据|导出包)超过 256 MB/],
+            ['CHANNEL_CLOSED', /message channel closed|port closed/i], ['MESSAGE_TOO_LARGE', /64\s*MiB|maximum allowed size/i],
+            ['CONTEXT_INVALIDATED', /context invalidated/i], ['NO_RECEIVER', /receiving end does not exist|establish connection/i],
+            ['STRING_TOO_LARGE', /Invalid string length/i], ['STORAGE_QUOTA', /quota/i], ['TRANSFER_EXPIRED', /过期/]
+        ];
+        const known = new Set(codes.map(([code]) => code));
+        const names = ['Error', 'RangeError', 'TypeError', 'SyntaxError', 'DOMException', 'QuotaExceededError', 'AbortError', 'UnknownError', 'InvalidStateError', 'NotFoundError', 'DataCloneError', 'VersionError', 'ConstraintError', 'TransactionInactiveError'];
+        const result = {
+            errorCode: known.has(error?.errorCode) ? error.errorCode : codes.find(([, pattern]) => pattern.test(message + (error?.name === 'QuotaExceededError' ? ' quota' : '')))?.[0] || 'OPERATION_FAILED',
+            errorName: names.includes(error?.name) ? error.name : 'Error'
+        };
+        if (['transfer', 'parse', 'storage', 'status'].includes(error?.errorStage)) result.errorStage = error.errorStage;
+        const index = message.match(/^第 (\d+) 个对话(?:格式不支持|没有可识别的消息)/)?.[1];
+        const conversationIndex = index ? Number(index) : error?.conversationIndex;
+        if (Number.isSafeInteger(conversationIndex) && conversationIndex > 0) result.conversationIndex = conversationIndex;
+        return result;
+    }
     function createDiagnostics(scope, api = globalThis.chrome) {
         const runId = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
         const manifest = api?.runtime?.getManifest?.() || {};
@@ -15,7 +39,7 @@
                 : ['archive.load.failed', 'import.failed'].includes(event) ? 'debug'
                 : error ? 'error' : event === 'import.saved' ? 'info' : 'debug';
             // Never log payload objects, file names, titles, bodies, URLs or keys.
-            const entry = { time: new Date().toISOString(), scope, runId, level, build: 'history-compact-20261110.1',
+            const entry = { time: new Date().toISOString(), scope, runId, level, build: 'history-errors-20261116.1',
                 version: manifest.version_name || manifest.version || 'unknown',
                 browser: globalThis.navigator?.userAgent?.match(/(?:Chrome|Edg)\/[\d.]+/g)?.join(' ') || 'unknown', event };
             for (const field of fields) {
@@ -23,15 +47,7 @@
                 if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string' && value.length <= 100) entry[field] = value;
             }
             if (error) {
-                const message = String(error.message || '');
-                entry.errorCode = /message channel closed|port closed/i.test(message) ? 'CHANNEL_CLOSED'
-                    : /64\s*MiB|maximum allowed size/i.test(message) ? 'MESSAGE_TOO_LARGE'
-                    : /context invalidated/i.test(message) ? 'CONTEXT_INVALIDATED'
-                    : /receiving end does not exist|establish connection/i.test(message) ? 'NO_RECEIVER'
-                    : /Invalid string length/i.test(message) ? 'STRING_TOO_LARGE'
-                    : /quota/i.test(message + error.name) ? 'STORAGE_QUOTA'
-                    : /过期/.test(message) ? 'TRANSFER_EXPIRED' : 'OPERATION_FAILED';
-                entry.errorName = ['Error', 'RangeError', 'TypeError', 'SyntaxError', 'DOMException', 'QuotaExceededError', 'AbortError'].includes(error.name) ? error.name : 'Error';
+                Object.assign(entry, errorDetails(error));
                 entry.frames = String(error.stack || '').split('\n').slice(1).join('\n')
                     .match(/(?:scripts\/history\/[a-z-]+\.js|background\.js):\d+:\d+/g)?.slice(0, 5) || [];
             }
@@ -191,6 +207,9 @@
         // Also accept one JSON extracted from chat_sessions/ for manual import.
         if (data && !Array.isArray(data) && Array.isArray(data.messages)) data = [data];
         if (!Array.isArray(data) || !data.length) throw new Error('导出包里没有对话。');
+        if (data.every(raw => raw && typeof raw.id === 'string' && Number.isInteger(raw.message_count) && !raw.mapping && !Array.isArray(raw.messages))) {
+            throw new Error('这是对话索引，不含消息正文。请导入完整 ZIP，或 chat_sessions 文件夹中的对话 JSON。');
+        }
         const seen = new Set();
         const conversations = [];
         let work = 0;
@@ -343,6 +362,6 @@
         if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(title)) title = '_' + title;
         return `${title}${conversations.length > 1 ? t("等多个对话") : ''}.md`;
     }
-    globalThis.DeepShareHistory = { translate: t, nativeLabel, MAX_BYTES, TRANSFER_CHUNK_SIZE, createDiagnostics, readArchive, compactArchiveAsync, branchMessageIds, isExportURL, readLimited, unzipConversations, parseConversations, parseConversationsAsync, selectedMessages, dateGroup, markdown, filename, crc32 };
+    globalThis.DeepShareHistory = { translate: t, nativeLabel, MAX_BYTES, TRANSFER_CHUNK_SIZE, errorDetails, createDiagnostics, readArchive, compactArchiveAsync, branchMessageIds, isExportURL, readLimited, unzipConversations, parseConversations, parseConversationsAsync, selectedMessages, dateGroup, markdown, filename, crc32 };
     if (typeof module !== 'undefined') module.exports = globalThis.DeepShareHistory;
 })();

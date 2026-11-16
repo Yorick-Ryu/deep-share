@@ -50,3 +50,26 @@ test('unavailable console does not break history operations', () => {
     const log = harness(true).create('worker');
     assert.doesNotThrow(() => log('message.reply.failed', {}, new Error('offline')));
 });
+
+test('parser diagnostics distinguish immediate import failures without exposing private messages', () => {
+    const H = require('../../scripts/history/core.js');
+    for (const [message, code] of [
+        ['第 7 个对话没有可识别的消息。', 'EMPTY_CONVERSATION'],
+        ['第 7 个对话格式不支持，原对话库未改动。', 'UNSUPPORTED_FORMAT'],
+        ['对话分支不完整。', 'MISSING_PARENT'], ['对话分支存在循环。', 'CYCLIC_BRANCH'],
+        ['导出包中有重复消息 ID，原对话库未改动。', 'DUPLICATE_MESSAGE'],
+        ['导入数据不完整，原历史库未改动。', 'INCOMPLETE_TRANSFER']
+    ]) {
+        const error = new Error(message); error.errorStage = 'parse';
+        const h = harness(); h.create('page')('request.failed', {}, error);
+        const entry = h.output[0].entry;
+        assert.equal(entry.errorCode, code); assert.equal(entry.errorStage, 'parse');
+        if (message.startsWith('第 ')) assert.equal(entry.conversationIndex, 7);
+    }
+    const h = harness(), error = new Error('PRIVATE BODY');
+    Object.assign(error, { errorCode: 'PRIVATE CODE', errorStage: 'PRIVATE STAGE', conversationIndex: 'PRIVATE INDEX', name: 'PRIVATE NAME' });
+    h.create('page')('request.failed', {}, error);
+    assert.doesNotMatch(JSON.stringify(h.output), /PRIVATE/);
+    const details = H.errorDetails(Object.assign(new Error('browser localized error'), { errorCode: 'STORAGE_QUOTA', errorStage: 'storage', name: 'QuotaExceededError' }));
+    assert.deepEqual(details, { errorCode: 'STORAGE_QUOTA', errorName: 'QuotaExceededError', errorStage: 'storage' });
+});

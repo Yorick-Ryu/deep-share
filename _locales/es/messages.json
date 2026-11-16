@@ -794,5 +794,8 @@
     },
     "serverUrlInvalidDefault": {
         "message": "URL del servidor no válida (se usará la URL predeterminada)"
+    },
+    "historyIndexOnly": {
+        "message": "Este es un índice de chats sin mensajes. Importa el ZIP completo o un JSON de chat de la carpeta chat_sessions."
     }
 }

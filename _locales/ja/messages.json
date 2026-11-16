@@ -794,5 +794,8 @@
     },
     "serverUrlInvalidDefault": {
         "message": "サーバー URL の形式が正しくありません（既定の URL を使用します）"
+    },
+    "historyIndexOnly": {
+        "message": "これはメッセージ本文を含まないチャット索引です。ZIP 全体、または chat_sessions フォルダ内のチャット JSON を読み込んでください。"
     }
 }

@@ -55,6 +55,8 @@ test('translations preserve substitutions and conversation content in exported M
         assert.equal(H.dateGroup('', new Date()), I.t('更早'));
         assert.equal(H.filename([{ title: 'CON' }, { title: 'x' }]), '_CON' + I.t('等多个对话') + '.md');
         assert.doesNotMatch(I.error('导入失败，已有历史库仍保留。ZIP 内容损坏。'), /\$value\$/);
+        const indexMessage = I.error('这是对话索引，不含消息正文。请导入完整 ZIP，或 chat_sessions 文件夹中的对话 JSON。');
+        assert.match(indexMessage, /ZIP/); assert.match(indexMessage, /chat_sessions/);
     }
 });
 test('missing locale falls back to English, including old worker errors', async () => {

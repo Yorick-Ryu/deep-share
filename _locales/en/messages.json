@@ -795,5 +795,8 @@
     },
     "serverUrlInvalidDefault": {
         "message": "Invalid server URL (using the default URL)"
+    },
+    "historyIndexOnly": {
+        "message": "This is a chat index without message content. Import the complete ZIP or a chat JSON from the chat_sessions folder."
     }
 }

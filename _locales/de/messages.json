@@ -795,5 +795,8 @@
     },
     "serverUrlInvalidDefault": {
         "message": "Ungültige Server-URL (Standard-URL wird verwendet)"
+    },
+    "historyIndexOnly": {
+        "message": "Dies ist ein Chat-Index ohne Nachrichteninhalt. Importieren Sie die vollständige ZIP-Datei oder eine Chat-JSON-Datei aus dem Ordner chat_sessions."
     }
 }

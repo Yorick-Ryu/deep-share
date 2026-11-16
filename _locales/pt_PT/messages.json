@@ -794,5 +794,8 @@
     },
     "serverUrlInvalidDefault": {
         "message": "URL do servidor inválido (a usar o URL predefinido)"
+    },
+    "historyIndexOnly": {
+        "message": "Este é um índice de conversas sem mensagens. Importe o ZIP completo ou um JSON de conversa da pasta chat_sessions."
     }
 }

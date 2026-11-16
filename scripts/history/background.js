@@ -122,10 +122,13 @@
             return { ok: true, id };
         }
         const pending = imports.get(owner);
-        if (!pending || pending.id !== message.id) throw new Error('导入已过期，请重新选择文件。');
         if (message.action === 'history:import:cancel') {
-            imports.delete(owner); return { ok: true };
+            // Finish consumes the transfer before parsing. Cleanup after a
+            // failed parse must be harmless, including when a newer import exists.
+            if (pending?.id === message.id) imports.delete(owner);
+            return { ok: true };
         }
+        if (!pending || pending.id !== message.id) throw new Error('导入已过期，请重新选择文件。');
         if (message.action === 'history:import:chunk') {
             const chunk = message.chunk;
             const total = [...imports.values()].reduce((sum, value) => sum + value.length, 0);
@@ -143,14 +146,19 @@
         debug('import.queued', { totalChars: text.length });
         queue = queue.catch(() => {}).then(() => runArchiveTask(async () => {
             const started = Date.now();
-            debug('import.parse.start', { totalChars: text.length });
-            const conversations = await H.parseConversationsAsync(text);
-            debug('import.parse.done', { count: conversations.length, durationMs: Date.now() - started });
-            debug('import.storage.write.start', { count: conversations.length });
-            await store.write({ conversations, savedAt: new Date().toISOString() });
-            debug('import.storage.write.done', { count: conversations.length, durationMs: Date.now() - started });
-            await status({ state: 'ready', count: conversations.length });
-            return { ok: true, count: conversations.length };
+            let errorStage = 'parse';
+            try {
+                debug('import.parse.start', { totalChars: text.length });
+                const conversations = await H.parseConversationsAsync(text);
+                debug('import.parse.done', { count: conversations.length, durationMs: Date.now() - started });
+                errorStage = 'storage';
+                debug('import.storage.write.start', { count: conversations.length });
+                await store.write({ conversations, savedAt: new Date().toISOString() });
+                debug('import.storage.write.done', { count: conversations.length, durationMs: Date.now() - started });
+                errorStage = 'status';
+                await status({ state: 'ready', count: conversations.length });
+                return { ok: true, count: conversations.length };
+            } catch (error) { error.errorStage = errorStage; throw error; }
         }));
         return queue;
     }
@@ -372,8 +380,9 @@
             }
             throw new Error('未知历史对话操作。');
         })().then(reply, error => {
+            if (message.action.startsWith('history:import:') && !error.errorStage) error.errorStage = 'transfer';
             debug('message.handler.failed', { ...details, durationMs: Date.now() - started }, error);
-            reply({ ok: false, error: error.message });
+            reply({ ok: false, error: error.message, ...H.errorDetails(error) });
         });
         return true;
     });

@@ -45,7 +45,15 @@
         const timer = globalThis.setTimeout?.(() => debug('request.waiting', { ...details, durationMs: Date.now() - started }), 10000);
         try {
             const response = await chrome.runtime.sendMessage({ ...payload, action, debugRequestId: requestId });
-            if (!response?.ok) throw new Error(response?.error || t("插件连接中断，请刷新页面再试。"));
+            details.workerRunId = response?.debugWorkerRunId;
+            if (!response?.ok) {
+                const error = new Error(response?.error || t("插件连接中断，请刷新页面再试。"));
+                if (response) {
+                    error.errorCode = response.errorCode; error.errorStage = response.errorStage;
+                    error.conversationIndex = response.conversationIndex; error.name = response.errorName || 'Error';
+                }
+                throw error;
+            }
             if (sampled) debug('request.done', { ...details, durationMs: Date.now() - started, workerRunId: response.debugWorkerRunId,
                 chunkChars: response.chunk?.length, totalChars: response.length, count: response.count });
             return response;

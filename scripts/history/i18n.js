@@ -62,6 +62,7 @@
     "请选择 DeepSeek 导出的 ZIP 或 JSON 文件。": "historyChooseFile",
     "导入失败，已有历史库仍保留。": "historyImportFailed",
     "历史文件无效或不完整，请重新导出或下载。": "historyInvalidArchive",
+    "这是对话索引，不含消息正文。请导入完整 ZIP，或 chat_sessions 文件夹中的对话 JSON。": "historyIndexOnly",
     "操作未完成，请重试。已有历史库仍保留。": "historyOperationFailed",
     "正在保存刚下载的历史对话…": "historySaving",
     "此下载地址无法安全读取，请在历史库中手动导入已下载的 ZIP 文件。": "historyManualImport",
@@ -132,7 +133,8 @@
     "historySaving": "Saving downloaded history…",
     "historyManualImport": "Cannot read this download safely. Import the downloaded ZIP manually in the history library.",
     "historyPermissionExpired": "Download access details changed. Click “Allow access” again or download again.",
-    "historyCleared": "Local history cleared. Export and download again to rebuild it."
+    "historyCleared": "Local history cleared. Export and download again to rebuild it.",
+    "historyIndexOnly": "This is a chat index without message content. Import the complete ZIP or a chat JSON from the chat_sessions folder."
 };
     const supported = ['en', 'zh_CN', 'zh_TW', 'es', 'pt_BR', 'pt_PT', 'fr', 'ja', 'de'];
     let messages = {}, locale = 'en', revision = 0;

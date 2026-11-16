@@ -136,6 +136,37 @@ test('local import validates owner, ordering and storage failures', async () => 
     assert.deepEqual(h.archive().conversations, ['previous']);
 });
 
+test('import failures preserve the actual category, stage and conversation index in the page reply', async () => {
+    for (const [text, code, index] of [
+        ['{invalid json', 'INVALID_JSON'],
+        [JSON.stringify([{ id: 'empty', messages: [] }]), 'EMPTY_CONVERSATION', 1],
+        [JSON.stringify([{ id: 'unsupported' }]), 'UNSUPPORTED_FORMAT', 1],
+        [JSON.stringify([{ id: 'index-only', message_count: 2 }]), 'INDEX_ONLY']
+    ]) {
+        const h = harness(), id = await startImport(h, text);
+        const result = await h.message({ action: 'history:import:finish', id });
+        assert.equal(result.ok, false); assert.equal(result.errorCode, code);
+        assert.equal(result.errorStage, 'parse'); assert.equal(result.errorName, 'Error');
+        assert.equal(result.conversationIndex, index);
+        assert.deepEqual(h.archive().conversations, ['previous']);
+        assert.equal((await h.message({ action: 'history:import:cancel', id })).ok, true);
+        assert.equal((await h.message({ action: 'history:import:cancel', id })).ok, true);
+    }
+    const h = harness({ failStore: true }), id = await startImport(h, JSON.stringify([conversation()]));
+    const result = await h.message({ action: 'history:import:finish', id });
+    assert.equal(result.errorCode, 'STORAGE_QUOTA'); assert.equal(result.errorStage, 'storage');
+});
+
+test('cleanup from an old import cannot cancel a new transfer or another document transfer', async () => {
+    const h = harness(), text = JSON.stringify([conversation()]);
+    const oldId = await startImport(h, '{bad');
+    assert.equal((await h.message({ action: 'history:import:finish', id: oldId })).ok, false);
+    const id = await startImport(h, text);
+    assert.equal((await h.message({ action: 'history:import:cancel', id: oldId })).ok, true);
+    assert.equal((await h.message({ action: 'history:import:cancel', id }, sender(3))).ok, true);
+    assert.equal((await h.message({ action: 'history:import:finish', id })).ok, true);
+});
+
 
 test('ungranted downloads API does not break reading or clearing the library', async () => {
     const h = harness({ downloadsGranted: false, hostGranted: false, exposeDownloads: false });
