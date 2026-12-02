@@ -58,8 +58,6 @@ document.addEventListener('deepshare:saveAsDocx', async () => {
 
         if (error.name === 'AbortError') {
             console.log('DOCX export cancelled by user');
-        } else if (error.message === 'NO_SELECTION') {
-            window.showToastNotification(chrome.i18n?.getMessage('noMessageSelected') || 'Please select at least one message', 'error');
         } else {
             console.error('Error getting messages for DOCX conversion:', error);
             if (error.message && error.message.includes('Read permission denied')) {
@@ -119,8 +117,6 @@ document.addEventListener('deepshare:saveAsMarkdown', async () => {
     } catch (error) {
         if (error.name === 'AbortError') {
             console.log('Markdown export cancelled by user');
-        } else if (error.message === 'NO_SELECTION') {
-            window.showToastNotification(chrome.i18n?.getMessage('noMessageSelected') || 'Please select at least one message', 'error');
         } else {
             console.error('Error getting messages for Markdown export:', error);
             if (error.message && error.message.includes('Read permission denied')) {
@@ -186,133 +182,51 @@ function setButtonDisabled(button, disabled) {
 }
 
 async function getSelectedDeepSeekMessages(signal) {
-    const messageCheckboxes = document.querySelectorAll('.d30139ff .ds-checkbox');
-    if (messageCheckboxes.length === 0) {
-        return [];
+    const collectedMessages = new Map();
+    const virtualList = document.querySelector('.ds-virtual-list-items');
+    const scrollContainer = virtualList && findScrollContainer();
+    if (scrollContainer) {
+        await collectSelectedMessagesViaScroll(scrollContainer, collectedMessages, signal);
+    } else {
+        await collectVisibleMessages(collectedMessages, signal);
     }
-
-    const selectedCheckboxes = Array.from(messageCheckboxes).filter(
-        checkbox => checkbox.classList.contains('ds-checkbox--active')
-    );
-
-    if (selectedCheckboxes.length === 0) {
-        throw new Error('NO_SELECTION');
-    }
-
-    const isVirtualList = !!document.querySelector('.ds-virtual-list-items');
-
-    if (isVirtualList && selectedCheckboxes.length > 4) {
-        return await collectAllMessagesViaScroll(signal);
-    }
-
-    return await collectVisibleSelectedMessages(selectedCheckboxes);
-}
-
-async function collectVisibleSelectedMessages(selectedCheckboxes) {
-    const messages = [];
-
-    for (const checkbox of selectedCheckboxes) {
-        const messageDiv = checkbox.closest('._9663006, [class*="_4f9bf79"]');
-        if (messageDiv) {
-            if (messageDiv.matches('._9663006') || messageDiv.querySelector('.d29f3d7d')) {
-                const userElement = messageDiv.querySelector('.fbb737a4');
-                const userText = getUserTextContent(userElement);
-                if (userText) {
-                    messages.push({ role: "User", content: userText });
-                }
-            } else {
-                const content = await extractAIMessageContent(messageDiv);
-                if (content) {
-                    messages.push({ role: "Assistant", content: content });
-                }
-            }
-        }
-    }
-
-    return messages;
+    return Array.from(collectedMessages.values());
 }
 
 /**
  * Scrolls through the entire virtual list from top to bottom,
- * collecting all conversation messages in order.
+ * collecting selected messages in their on-page order.
  */
-async function collectAllMessagesViaScroll(signal) {
-    const collectedMessages = new Map();
-
-    const scrollContainer = findScrollContainer();
-    if (!scrollContainer) {
-        console.error('Could not find scroll container');
-        return await collectVisibleSelectedMessages(
-            Array.from(document.querySelectorAll('.d30139ff .ds-checkbox.ds-checkbox--active'))
-        );
-    }
-
+async function collectSelectedMessagesViaScroll(scrollContainer, collectedMessages, signal) {
+    const originalTop = scrollContainer.scrollTop;
     const scrollNotificationId = window.showToastNotification(
         chrome.i18n?.getMessage('scrollCollecting') || 'Scrolling to collect messages...',
         'loading',
         60000
     );
 
-    scrollContainer.scrollTop = 0;
-    await waitForDomSettle(400);
-
-    let stuckCount = 0;
-    const MAX_STUCK = 5;
-
     try {
-        while (stuckCount < MAX_STUCK) {
-            throwIfAborted(signal);
-
-            const prevSize = collectedMessages.size;
-            await collectVisibleMessages(collectedMessages);
-
+        scrollContainer.scrollTo({ top: 0, behavior: 'instant' });
+        await waitForDomSettle(120);
+        while (true) {
+            await collectVisibleMessages(collectedMessages, signal);
+            const previousTop = scrollContainer.scrollTop;
             const maxScroll = scrollContainer.scrollHeight - scrollContainer.clientHeight;
-            if (scrollContainer.scrollTop >= maxScroll - 5) {
-                break;
-            }
+            if (previousTop >= maxScroll - 1) break;
 
             throwIfAborted(signal);
-
-            if (collectedMessages.size === prevSize) {
-                stuckCount++;
-                const lastEl = findLastCollectedElement(collectedMessages);
-                if (lastEl) {
-                    lastEl.scrollIntoView({ behavior: 'smooth', block: 'end' });
-                } else {
-                    scrollContainer.scrollTo({
-                        top: scrollContainer.scrollTop + scrollContainer.clientHeight,
-                        behavior: 'smooth'
-                    });
-                }
-                await waitForScrollEnd(scrollContainer, 1500);
-                await waitForDomSettle(300);
-                continue;
-            }
-
-            stuckCount = 0;
-
-            const lastElement = findLastCollectedElement(collectedMessages);
-            if (lastElement) {
-                lastElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                await waitForScrollEnd(scrollContainer, 2000);
-                await waitForDomSettle(300);
-            } else {
-                scrollContainer.scrollTo({
-                    top: scrollContainer.scrollTop + scrollContainer.clientHeight,
-                    behavior: 'smooth'
-                });
-                await waitForScrollEnd(scrollContainer, 2000);
-                await waitForDomSettle(300);
+            // Overlap consecutive viewports so a message at the boundary is visited.
+            const step = Math.max(1, Math.floor(scrollContainer.clientHeight * 0.8));
+            scrollContainer.scrollTo({ top: Math.min(previousTop + step, maxScroll), behavior: 'instant' });
+            await waitForDomSettle(120);
+            if (scrollContainer.scrollTop <= previousTop) {
+                throw new Error('Could not scroll through the DeepSeek conversation');
             }
         }
     } finally {
+        scrollContainer.scrollTo({ top: originalTop, behavior: 'instant' });
         window.dismissToastNotification?.(scrollNotificationId);
     }
-
-    const sortedEntries = Array.from(collectedMessages.entries())
-        .sort(([a], [b]) => a - b);
-
-    return sortedEntries.map(([, msg]) => ({ role: msg.role, content: msg.content }));
 }
 
 function throwIfAborted(signal) {
@@ -321,44 +235,21 @@ function throwIfAborted(signal) {
     }
 }
 
-/**
- * Finds the DOM element for the last (highest key) collected message.
- */
-function findLastCollectedElement(collectedMessages) {
-    if (collectedMessages.size === 0) return null;
+async function collectVisibleMessages(collectedMessages, signal) {
+    throwIfAborted(signal);
+    for (const checkbox of document.querySelectorAll('.d30139ff .ds-checkbox')) {
+        if (!checkbox.classList.contains('ds-checkbox--active')) continue;
+        const messageDiv = checkbox.closest('._9663006, [class*="_4f9bf79"]');
+        if (!messageDiv) continue;
 
-    const maxKey = Math.max(...collectedMessages.keys());
-    const selector = `[data-virtual-list-item-key="${maxKey}"]`;
-    return document.querySelector(selector);
-}
-
-/**
- * Collects all currently visible messages in the DOM and adds them to the map.
- */
-async function collectVisibleMessages(collectedMessages) {
-    const messageSelector = '._9663006, ._4f9bf79._43c05b5, ._4f9bf79.d7dc56a8._43c05b5';
-    const visibleMessages = document.querySelectorAll(messageSelector);
-
-    for (const messageDiv of visibleMessages) {
-        const key = getVirtualListKey(messageDiv);
-        if (key === null || collectedMessages.has(key)) {
-            continue;
-        }
-
+        const key = getVirtualListKey(messageDiv) ?? messageDiv;
+        if (collectedMessages.has(key)) continue;
         const isUserMessage = messageDiv.matches('._9663006') || messageDiv.querySelector('.d29f3d7d');
-
-        if (isUserMessage) {
-            const userElement = messageDiv.querySelector('.fbb737a4');
-            const userText = getUserTextContent(userElement);
-            if (userText) {
-                collectedMessages.set(key, { role: "User", content: userText });
-            }
-        } else {
-            const content = await extractAIMessageContent(messageDiv);
-            if (content) {
-                collectedMessages.set(key, { role: "Assistant", content: content });
-            }
-        }
+        const content = isUserMessage
+            ? getUserTextContent(messageDiv.querySelector('.fbb737a4'))
+            : await extractAIMessageContent(messageDiv);
+        throwIfAborted(signal);
+        if (content) collectedMessages.set(key, { role: isUserMessage ? 'User' : 'Assistant', content });
     }
 }
 
@@ -378,15 +269,8 @@ function getUserTextContent(element) {
  * Extracts the virtual list item key from a message element.
  */
 function getVirtualListKey(element) {
-    // Check self first
-    const selfKey = element.getAttribute('data-virtual-list-item-key');
-    if (selfKey !== null) return parseInt(selfKey, 10);
-
-    // Check closest parent with the key
-    const parent = element.closest('[data-virtual-list-item-key]');
-    if (parent) return parseInt(parent.getAttribute('data-virtual-list-item-key'), 10);
-
-    return null;
+    const selector = 'data-virtual-list-item-key';
+    return element.getAttribute(selector) ?? element.closest(`[${selector}]`)?.getAttribute(selector);
 }
 
 /**
@@ -431,23 +315,29 @@ function isScrollable(element) {
  * or falls back to DOM text extraction.
  */
 async function extractAIMessageContent(messageDiv) {
+    const answer = findDeepSeekAnswer(messageDiv);
+    // DeepSeek's native Markdown omits the URLs behind its search citations.
+    if (answer?.querySelector('a .ds-markdown-cite')) return extractContentFromDOM(answer);
+
     const copyButton = findDeepSeekMessageCopyButton(messageDiv);
+    let copyError;
 
     if (copyButton) {
         try {
-            return await getContentViaCopyButton(copyButton);
+            const content = await getContentViaCopyButton(copyButton);
+            if (content?.trim()) return content;
         } catch (error) {
             console.error('Copy button extraction failed:', error);
-            throw error;
+            copyError = error;
         }
     }
 
-    const fallbackContent = extractContentFromDOM(messageDiv);
+    const fallbackContent = extractContentFromDOM(answer);
     if (fallbackContent) {
         return fallbackContent;
     }
 
-    throw new Error('Copy button not found for AI message');
+    throw copyError || new Error('Could not extract DeepSeek assistant response');
 }
 
 function findDeepSeekMessageCopyButton(messageDiv) {
@@ -456,78 +346,114 @@ function findDeepSeekMessageCopyButton(messageDiv) {
     return buttons.find(button => {
         if (button.classList.contains('deepseek-docx-btn')) return false;
         if (button.closest('.ds-markdown, .md-code-block')) return false;
-        return !!button.querySelector('svg path[d^="M6.149"]');
+        // DeepSeek now renders the copy icon as a CSS mask instead of an SVG path.
+        return !!button.querySelector('.ds-cross-fade .ea97c74a, svg path[d^="M6.149"]');
     }) || null;
 }
 
-/**
- * Extracts content directly from the DOM as a fallback.
- */
-function extractContentFromDOM(messageDiv) {
-    const markdownDiv = messageDiv.querySelector('.ds-markdown');
-    if (!markdownDiv) return null;
-
-    // Use innerText which respects line breaks and formatting
-    const text = markdownDiv.innerText?.trim();
-    return text || null;
+function findDeepSeekAnswer(messageDiv) {
+    // Expanded thinking and search steps also use .ds-markdown.
+    return messageDiv.querySelector('.ds-assistant-message-main-content') ||
+        messageDiv.querySelector('.ds-markdown:not(.ds-think-content *)');
 }
 
-function getContentViaCopyButton(copyButton) {
-    return new Promise((resolve, reject) => {
-        copyButton.click();
+function extractContentFromDOM(answer) {
+    if (!answer) return null;
+    return formatDeepSeekMarkdown(answer).trim() || answer.innerText?.trim() || null;
+}
 
-        setTimeout(async () => {
-            try {
-                resolve(await navigator.clipboard.readText());
-            } catch (error) {
-                reject(error);
-            }
-        }, 300);
+function formatDeepSeekMarkdown(node) {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    if (node.matches('svg, button, [role="button"], [hidden], [aria-hidden="true"]')) return '';
+
+    if (node.matches('.katex, .katex-display')) {
+        const latex = node.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+        if (latex) return node.matches('.katex-display') ? `\n\n$$\n${latex}\n$$\n\n` : `$${latex}$`;
+    }
+    if (node.matches('.md-code-block')) {
+        const pre = node.querySelector('pre');
+        if (pre) {
+            const language = node.querySelector('.md-code-block-banner span')?.textContent?.trim();
+            return formatDeepSeekCodeBlock(pre.textContent, language);
+        }
+    }
+
+    const children = () => Array.from(node.childNodes, formatDeepSeekMarkdown).join('');
+    if (/^H[1-6]$/.test(node.tagName)) {
+        return `\n\n${'#'.repeat(Number(node.tagName[1]))} ${children().trim()}\n\n`;
+    }
+
+    switch (node.tagName) {
+        case 'P': return `\n\n${children().trim()}\n\n`;
+        case 'BR': return '\n';
+        case 'HR': return '\n\n---\n\n';
+        case 'STRONG':
+        case 'B': return `**${children()}**`;
+        case 'EM':
+        case 'I': return `*${children()}*`;
+        case 'A': {
+            const citation = node.querySelector('.ds-markdown-cite');
+            const label = citation && node.getAttribute('aria-label') || children();
+            if (!/^https?:\/\//i.test(node.href)) return label;
+            return `[${label.replace(/[\[\]]/g, '\\$&')}](<${node.href}>)`;
+        }
+        case 'UL':
+        case 'OL': {
+            const items = Array.from(node.children).filter(item => item.tagName === 'LI');
+            const start = node.tagName === 'OL' ? node.start : 0;
+            const lines = items.map((item, index) => {
+                const marker = node.tagName === 'OL' ? `${start + index}. ` : '- ';
+                const [first, ...rest] = formatDeepSeekMarkdown(item).trim().split('\n');
+                return [marker + first, ...rest.map(line => line && ' '.repeat(marker.length) + line)].join('\n');
+            });
+            return `\n\n${lines.join('\n')}\n\n`;
+        }
+        case 'BLOCKQUOTE': {
+            const quoted = children().trim().split('\n').map(line => `> ${line}`).join('\n');
+            return `\n\n${quoted}\n\n`;
+        }
+        case 'CODE': return '`' + node.textContent + '`';
+        case 'PRE': return formatDeepSeekCodeBlock(node.textContent);
+        case 'TABLE': return formatDeepSeekTable(node);
+        case 'IMG': return node.alt;
+        default: return children();
+    }
+}
+
+function formatDeepSeekCodeBlock(code, language = '') {
+    const fenceLength = (code.match(/`+/g) || []).reduce((longest, run) => Math.max(longest, run.length + 1), 3);
+    const fence = '`'.repeat(fenceLength);
+    const info = /^[\w.+#-]+$/.test(language) ? language : '';
+    return `\n\n${fence}${info}\n${code.replace(/\r?\n$/, '')}\n${fence}\n\n`;
+}
+
+function formatDeepSeekTable(table) {
+    const rows = Array.from(table.rows, row => Array.from(row.cells, cell =>
+        formatDeepSeekMarkdown(cell).trim().replace(/\|/g, '\\|').replace(/\n+/g, '<br>')
+    ));
+    if (!rows.length) return '';
+
+    const columns = rows.reduce((max, row) => Math.max(max, row.length), 0);
+    if (!columns) return '';
+    rows.splice(1, 0, Array(columns).fill('---'));
+    const lines = rows.map(row => {
+        const cells = [...row, ...Array(columns - row.length).fill('')];
+        return `| ${cells.join(' | ')} |`;
     });
+    return `\n\n${lines.join('\n')}\n\n`;
+}
+
+async function getContentViaCopyButton(copyButton) {
+    const previousContent = await navigator.clipboard.readText();
+    copyButton.click();
+    await waitForDomSettle(300);
+    const copiedContent = await navigator.clipboard.readText();
+
+    // The copy action can leave the clipboard untouched in share selection mode.
+    return copiedContent === previousContent ? null : copiedContent;
 }
 
 function waitForDomSettle(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-/**
- * Waits for a smooth scroll to finish by monitoring scrollTop stability.
- * Resolves when scrollTop hasn't changed for 80ms, or after timeoutMs.
- */
-function waitForScrollEnd(container, timeoutMs = 2000) {
-    return new Promise(resolve => {
-        let lastTop = container.scrollTop;
-        let stableTimer = null;
-        const STABLE_MS = 80;
-
-        const deadline = setTimeout(() => {
-            cleanup();
-            resolve();
-        }, timeoutMs);
-
-        function check() {
-            const currentTop = container.scrollTop;
-            if (Math.abs(currentTop - lastTop) < 1) {
-                if (!stableTimer) {
-                    stableTimer = setTimeout(() => {
-                        cleanup();
-                        resolve();
-                    }, STABLE_MS);
-                }
-            } else {
-                clearTimeout(stableTimer);
-                stableTimer = null;
-                lastTop = currentTop;
-            }
-            rafId = requestAnimationFrame(check);
-        }
-
-        let rafId = requestAnimationFrame(check);
-
-        function cleanup() {
-            cancelAnimationFrame(rafId);
-            clearTimeout(stableTimer);
-            clearTimeout(deadline);
-        }
-    });
 }
