@@ -20,6 +20,7 @@
         'conversation-actions-icon [arialabel*="对话操作菜单"]',
         'conversation-actions-icon button[aria-label*="对话操作菜单"]'
     ].join(',');
+    const conversationPinActionSelector = '[data-test-id="pin-button"], [data-test-id="unpin-button"]';
 
     // Attach listener to the document to catch clicks on the menu button
     document.addEventListener('click', (e) => {
@@ -69,13 +70,12 @@
 
         if (menuContent.querySelector('.deepshare-export-full-md')) return; // Already injected
 
-        // Find the "Pin" button to insert after
-        const pinButton = menuContent.querySelector('[data-test-id="pin-button"]');
+        const pinAction = menuContent.querySelector(conversationPinActionSelector);
         // Find the "Share" button as a fallback anchor
         const shareButton = menuContent.querySelector('[data-test-id="share-button"]');
         const nativeExportButton = menuContent.querySelector('[data-test-id="export-to-docs-button"], [data-test-id="export-to-gmail-button"]');
         
-        const targetAnchor = pinButton || shareButton || nativeExportButton || menuContent.firstElementChild;
+        const targetAnchor = pinAction || shareButton || nativeExportButton || menuContent.firstElementChild;
         if (!targetAnchor) return;
 
         // Dynamic class detection to match native styling and icon family.
@@ -327,7 +327,7 @@
 
     function hasConversationActionsMenuItems(menu) {
         return !!menu?.querySelector?.('[data-test-id="share-button"]') &&
-            !!menu.querySelector('[data-test-id="pin-button"]') &&
+            !!menu.querySelector(conversationPinActionSelector) &&
             !!menu.querySelector('[data-test-id="rename-button"], [data-test-id="delete-button"]');
     }
 
