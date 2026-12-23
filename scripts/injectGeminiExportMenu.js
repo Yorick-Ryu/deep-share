@@ -353,9 +353,9 @@
         return parts[parts.length - 1];
     }
 
-    // Monitor URL changes to detect conversation switching
+    // Gemini can render the menu before the conversation, or append more turns later.
     let lastHref = window.location.href;
-    const urlObserver = new MutationObserver(() => {
+    const conversationObserver = new MutationObserver(() => {
         if (lastHref !== window.location.href) {
             lastHref = window.location.href;
             const newConvId = getConversationId();
@@ -367,8 +367,14 @@
                 }
             }
         }
+
+        if (isSelectionMode && document.querySelector('.gemini-selection-bar.is-active') &&
+            document.querySelector('user-query:not(.deepshare-gemini-turn), model-response:not(.deepshare-gemini-turn)')) {
+            addSelectionCheckboxes();
+            updateSelectionCount();
+        }
     });
-    urlObserver.observe(document, { childList: true, subtree: true });
+    conversationObserver.observe(document, { childList: true, subtree: true });
 
     async function toggleGeminiSelectionMode(format) {
         if (isSelectionMode) {
@@ -393,27 +399,32 @@
 
         // Phase 2: Inject selection UI (checkboxes) into all loaded turns
         document.body.classList.add('gemini-selection-mode');
-        const turns = getConversationTurns();
-        turns.forEach((turn, index) => {
-            if (turn.querySelector('.gemini-message-checkbox-wrapper')) return;
-
-            const role = getTurnRole(turn);
-            const wrapper = document.createElement('div');
-            wrapper.className = 'gemini-message-checkbox-wrapper';
-            wrapper.innerHTML = `<input type="checkbox" class="gemini-message-checkbox" data-index="${index}" data-role="${role}" checked>`;
-
-            turn.classList.add('deepshare-gemini-turn');
-            turn.prepend(wrapper);
-            turn.classList.add('is-selected'); // 初始选中时添加类名
-
-            // Make entire turn clickable to toggle checkbox
-            turn.addEventListener('click', handleContainerClick);
-        });
+        addSelectionCheckboxes();
 
         // Phase 3: Transition the selection bar from "loading" state to "active" state
         requestAnimationFrame(() => {
             transitionSelectionBarToActive();
             updateSelectionCount();
+        });
+    }
+
+    function addSelectionCheckboxes() {
+        // 用户已缩小选择范围时，不自动选中新加载的消息。
+        const selectNew = !document.querySelector('.gemini-message-checkbox:not(:checked)');
+        const turns = getConversationTurns();
+        turns.forEach((turn, index) => {
+            turn.classList.add('deepshare-gemini-turn');
+            if (turn.querySelector('.gemini-message-checkbox-wrapper')) return;
+
+            const role = getTurnRole(turn);
+            const wrapper = document.createElement('div');
+            wrapper.className = 'gemini-message-checkbox-wrapper';
+            wrapper.innerHTML = `<input type="checkbox" class="gemini-message-checkbox" data-index="${index}" data-role="${role}" ${selectNew ? 'checked' : ''}>`;
+
+            turn.prepend(wrapper);
+
+            // Make entire turn clickable to toggle checkbox
+            turn.addEventListener('click', handleContainerClick);
         });
     }
 
@@ -536,7 +547,7 @@
             btn.disabled = false;
             btn.textContent = originalText;
 
-            if (!markdown.trim() || markdown.split('\n').length < 5) { // Basic check for empty extraction
+            if (!markdown) {
                 window.showToastNotification(chrome.i18n?.getMessage('noMessageSelected'), 'error');
                 return;
             }
@@ -619,8 +630,6 @@
 
     function extractFullConversation(onlySelected = false, includeLink = false) {
         const turns = getConversationTurns();
-        let finalMarkdown = '';
-
         let title = '';
         const titleElement = document.querySelector('[data-test-id="conversation-title"]');
         if (titleElement) {
@@ -632,41 +641,37 @@
         title = normalizeGeminiConversationTitle(title);
         if (/^(?:Google\s*)?Gemini$/i.test(title) || !title) title = chrome.i18n?.getMessage('geminiConversation');
 
-        finalMarkdown += `# ${title}\n\n`;
-
         const selectedTurns = turns.filter(turn => {
             if (!onlySelected) return true;
             const checkbox = turn.querySelector('.gemini-message-checkbox');
             return checkbox && checkbox.checked;
         });
 
-        const hasUser = selectedTurns.some(t => getTurnRole(t) === 'user');
-        const hasAssistant = selectedTurns.some(t => getTurnRole(t) === 'assistant');
-        const showRoleHeaders = hasUser && hasAssistant;
-
-        selectedTurns.forEach((turn) => {
-            if (getTurnRole(turn) === 'user') {
-                const textContainer = turn.querySelector('.query-text');
-                if (window.extractGeminiContentWithFormulas) {
-                    const content = textContainer ? window.extractGeminiContentWithFormulas(textContainer) : extractGenericTurnMarkdown(turn, 'user');
-                    if (showRoleHeaders) finalMarkdown += `**${chrome.i18n?.getMessage('roleUser')}**\n\n`;
-                    finalMarkdown += `${content}\n\n`;
-                }
-            } else if (getTurnRole(turn) === 'assistant') {
-                const contentContainer = turn.querySelector('.model-response-text message-content') ||
+        const messages = selectedTurns.map(turn => {
+            const role = getTurnRole(turn);
+            const container = role === 'user'
+                ? turn.querySelector('.query-text')
+                : turn.querySelector('.model-response-text message-content') ||
                     turn.querySelector('structured-content-container.model-response-text message-content') ||
                     turn.querySelector('message-content');
+            const content = container
+                ? window.extractGeminiContentWithFormulas(container)
+                : extractGenericTurnMarkdown(turn, role);
+            return { role, content };
+        }).filter(message => message.content.trim());
 
-                let content = '';
-                if (contentContainer) {
-                    content = window.extractGeminiContentWithFormulas(contentContainer);
-                } else {
-                    content = extractGenericTurnMarkdown(turn, 'assistant');
-                }
-                if (showRoleHeaders) finalMarkdown += `**${chrome.i18n?.getMessage('roleAssistant')}**\n\n`;
-                finalMarkdown += `${content}\n\n`;
-                if (showRoleHeaders) finalMarkdown += `---\n\n`;
+        // 在添加标题、角色和来源链接之前判断正文，单行消息也可以导出。
+        if (!messages.length) return { title, markdown: '' };
+
+        const showRoleHeaders = messages.some(m => m.role === 'user') && messages.some(m => m.role === 'assistant');
+        let finalMarkdown = `# ${title}\n\n`;
+        messages.forEach(({ role, content }) => {
+            if (showRoleHeaders) {
+                const label = role === 'user' ? 'roleUser' : 'roleAssistant';
+                finalMarkdown += `**${chrome.i18n?.getMessage(label)}**\n\n`;
             }
+            finalMarkdown += `${content}\n\n`;
+            if (showRoleHeaders && role === 'assistant') finalMarkdown += '---\n\n';
         });
 
         // Append URL info if enabled

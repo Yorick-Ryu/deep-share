@@ -36,11 +36,12 @@ window.extractGeminiContentWithFormulas = function (container) {
         // Skip if not a valid node
         if (!node) return;
 
-        // 跳过不可见元素（可访问性标签及显式隐藏的元素）
+        // Gemini 用隐藏标题供读屏器朗读，可见的提问正文反而标记了 aria-hidden。
         if (node.nodeType === Node.ELEMENT_NODE) {
-            if (node.classList.contains('cdk-visually-hidden') || 
-                node.style.display === 'none' || 
-                node.getAttribute('aria-hidden') === 'true') {
+            const isQueryLine = node.classList.contains('query-text-line') && container.classList.contains('query-text');
+            if (node.classList.contains('cdk-visually-hidden') ||
+                node.style.display === 'none' ||
+                (node.getAttribute('aria-hidden') === 'true' && !isQueryLine)) {
                 return;
             }
         }
