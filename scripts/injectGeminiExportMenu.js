@@ -7,12 +7,15 @@
     console.debug('DeepShare: Initializing Gemini full conversation export menu');
 
     // State to track if the last clicked menu button was in the main header (not sidebar)
-    let isHeaderMenuClicked = false;
+    let sidebarMenuActive = false;
     let headerMenuButtonTestId = '';
     let lastHeaderMenuClickAt = 0;
+    const { byTestId, chatSelector, responseSection } = window.DeepShareGeminiDom;
+    const nativeDocs = byTestId('export-to-docs-button');
+    const deleteAction = byTestId('delete-button');
 
     const conversationActionsTriggerSelector = [
-        '[data-test-id="conversation-actions-menu-icon-button"]',
+        byTestId('conversation-actions-menu-icon-button'),
         '[data-test-id="actions-menu-button"]',
         '[data-test-id="share-and-export-menu-button"]',
         'conversation-actions-icon',
@@ -22,62 +25,68 @@
     ].join(',');
     const conversationPinActionSelector = '[data-test-id="pin-button"], [data-test-id="unpin-button"]';
 
-    // Attach listener to the document to catch clicks on the menu button
     document.addEventListener('click', (e) => {
-        if (isInsideSidebarSurface(e.target)) {
-            clearHeaderMenuState();
-        }
-
         const menuBtn = e.target.closest(conversationActionsTriggerSelector);
-        if (menuBtn) {
-            if (!isHeaderConversationMenuButton(menuBtn)) {
-                clearHeaderMenuState();
-                return;
-            }
-
-            isHeaderMenuClicked = true;
-            headerMenuButtonTestId = menuBtn.dataset.testId || '';
-            lastHeaderMenuClickAt = Date.now();
-            // Menu was clicked, wait for it to appear
-            setTimeout(() => injectExportOptions(), 100);
-        }
+        clearHeaderMenuState();
+        // 侧栏菜单也可能挂载到 body 上，不能靠浮层自身的父节点辨别。
+        sidebarMenuActive = isInsideSidebarSurface(e.target);
+        if (sidebarMenuActive || !isHeaderConversationMenuButton(menuBtn)) return;
+        headerMenuButtonTestId = menuBtn.dataset.testId || menuBtn.dataset.testid || '';
+        lastHeaderMenuClickAt = Date.now();
+        setTimeout(() => injectExportOptions(), 100);
     }, true);
 
-    // Also use observer for cases where the menu might be opened programmatically or via keyboard
+    // 菜单和菜单项可能分批挂载，不能只在点击后的第 100ms 查一次。
     const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-            if (mutation.addedNodes.length) {
-                const roleMenu = findOpenRoleMenu();
-                const menuPanel = document.querySelector('.mat-mdc-menu-panel.conversation-actions-menu, .mat-mdc-menu-panel.conversation-actions-menu-panel');
-                if (roleMenu?.tagName === 'GEM-MENU') {
-                    injectExportOptions({ menuContent: roleMenu });
-                } else if (hasRecentHeaderMenuClick() && menuPanel && !menuPanel.dataset.deepshareExportInjected) {
-                    injectExportOptions();
-                }
-            }
-        }
+        if (!mutations.some(mutation => mutation.addedNodes.length)) return;
+        injectExportOptions();
     });
 
     observer.observe(document.body, { childList: true, subtree: true });
 
-    function injectExportOptions(options = {}) {
-        const menuContent = options.menuContent ||
-            document.querySelector('.mat-mdc-menu-panel.conversation-actions-menu .mat-mdc-menu-content, .mat-mdc-menu-panel.conversation-actions-menu-panel .mat-mdc-menu-content') ||
-            findOpenRoleMenu();
-        if (!menuContent) return;
-        if (!hasRecentHeaderMenuClick() && !isLikelyHeaderConversationOverlayMenu(menuContent)) return;
-        if (!isConversationActionsMenu(menuContent)) return;
-
-        if (menuContent.querySelector('.deepshare-export-full-md')) return; // Already injected
+    function injectExportOptions() {
+        if (sidebarMenuActive) return;
+        const menuContent = findOpenRoleMenu();
+        if (!menuContent || menuContent.querySelector('.deepshare-export-full-md, .deepshare-export-full-word')) return;
 
         const pinAction = menuContent.querySelector(conversationPinActionSelector);
         // Find the "Share" button as a fallback anchor
         const shareButton = menuContent.querySelector('[data-test-id="share-button"]');
-        const nativeExportButton = menuContent.querySelector('[data-test-id="export-to-docs-button"], [data-test-id="export-to-gmail-button"]');
+        const nativeExportButton = menuContent.querySelector(nativeDocs + ', [data-test-id="export-to-gmail-button"]');
         
-        const targetAnchor = pinAction || shareButton || nativeExportButton || menuContent.firstElementChild;
-        if (!targetAnchor) return;
+        const isPlainMenu = menuContent.matches('div[role="menu"]') && !menuContent.closest('.mat-mdc-menu-panel');
+        const anchor = (isPlainMenu && nativeExportButton) || pinAction || shareButton || nativeExportButton || menuContent.firstElementChild;
+        if (!anchor) return;
+        const targetAnchor = isPlainMenu ? window.DeepShareGeminiDom.menuItem(anchor, menuContent) : anchor;
+        const isGemMenu = targetAnchor.tagName === 'GEM-MENU-ITEM';
+        const mdLabel = chrome.i18n?.getMessage('saveAsMarkdown') || 'Save as Markdown';
+        const wordLabel = chrome.i18n?.getMessage('docxButton') || 'Save as Word';
 
+        function addOption(label, className, value, format) {
+            let item;
+            if (isPlainMenu) {
+                item = window.DeepShareGeminiDom.createMenuButton(targetAnchor, label, className, value);
+            } else if (isGemMenu) {
+                item = createGemMenuItem(targetAnchor, value === 'word' ? 'docs' : 'article', label, className, value);
+            } else {
+                item = createStyledMaterialButton(targetAnchor, label, className, value);
+            }
+            item.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (isPlainMenu) window.DeepShareGeminiDom.dismissMenu(menuContent);
+                else if (!isGemMenu) closeMenu();
+                toggleGeminiSelectionMode(format);
+            });
+            return item;
+        }
+
+        targetAnchor.after(
+            addOption(wordLabel, 'deepshare-export-full-word', 'word', 'docx'),
+            addOption(mdLabel, 'deepshare-export-full-md', 'markdown', 'md')
+        );
+    }
+
+    function createStyledMaterialButton(targetAnchor, label, className, value) {
         // Dynamic class detection to match native styling and icon family.
         let iconClass = 'menu-icon';
         let iconFamilyClass = 'google-symbols';
@@ -102,38 +111,13 @@
             else if (existingText.classList.contains('menu-text')) textClass = 'menu-text';
         }
 
-        const isGemMenu = targetAnchor.tagName === 'GEM-MENU-ITEM';
-        const mdLabel = chrome.i18n?.getMessage('saveAsMarkdown') || 'Save as Markdown';
-        const wordLabel = chrome.i18n?.getMessage('docxButton') || 'Save as Word';
-        const mdButton = isGemMenu
-            ? createGemMenuItem(targetAnchor, 'article', mdLabel, 'deepshare-export-full-md', 'markdown')
-            : createMaterialMenuButton(targetAnchor, 'article', mdLabel, 'deepshare-export-full-md', textClass, iconClass, iconFamilyClass, iconNamespace, 'markdown');
-        const wordButton = isGemMenu
-            ? createGemMenuItem(targetAnchor, 'docs', wordLabel, 'deepshare-export-full-word', 'word')
-            : createMaterialMenuButton(targetAnchor, iconFamilyClass === 'lumi-symbols' ? 'docs' : 'description', wordLabel, 'deepshare-export-full-word', textClass, iconClass, iconFamilyClass, iconNamespace, 'word');
-
-        // Insert buttons
-        targetAnchor.after(wordButton, mdButton);
-
-        (menuContent.parentElement || menuContent).dataset.deepshareExportInjected = 'true';
-
-        // Click Handlers
-        mdButton.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            if (!isGemMenu) closeMenu();
-            await toggleGeminiSelectionMode('md');
-        });
-
-        wordButton.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            if (!isGemMenu) closeMenu();
-            await toggleGeminiSelectionMode('docx');
-        });
+        const icon = value === 'markdown' ? 'article' : iconFamilyClass === 'lumi-symbols' ? 'docs' : 'description';
+        return createMaterialMenuButton(targetAnchor, icon, label, className, textClass, iconClass, iconFamilyClass, iconNamespace, value);
     }
 
     function isHeaderConversationMenuButton(menuBtn) {
         if (!menuBtn) return false;
-        const testId = menuBtn.dataset.testId;
+        const testId = menuBtn.dataset.testId || menuBtn.dataset.testid;
         const isConversationActionsIconTrigger = !!menuBtn.closest('conversation-actions-icon');
         if (
             !isConversationActionsIconTrigger &&
@@ -141,34 +125,27 @@
             testId !== 'actions-menu-button' &&
             testId !== 'share-and-export-menu-button'
         ) return false;
-        if (isSidebarConversationMenuButton(menuBtn)) return false;
+        if (menuBtn.closest(responseSection + ', model-response, user-query, [data-message-author-role], article[data-author], article[data-turn], [role="menu"], nav, [role="navigation"]')) return false;
         if (testId === 'share-and-export-menu-button' && isMessageShareExportMenuButton(menuBtn)) return false;
 
         return true;
     }
 
     function clearHeaderMenuState() {
-        isHeaderMenuClicked = false;
         headerMenuButtonTestId = '';
         lastHeaderMenuClickAt = 0;
     }
 
     function hasRecentHeaderMenuClick() {
-        return isHeaderMenuClicked && Date.now() - lastHeaderMenuClickAt < 1500;
-    }
-
-    function isSidebarConversationMenuButton(menuBtn) {
-        return isInsideSidebarSurface(menuBtn);
+        return lastHeaderMenuClickAt > 0 && Date.now() - lastHeaderMenuClickAt < 1500;
     }
 
     function isInsideSidebarSurface(element) {
-        if (!element?.closest) return false;
-        return !!element.closest([
-            'side-navigation-v2',
-            'bard-sidenav',
-            'bard-sidenav-container',
-            'side-navigation-content'
-        ].join(','));
+        // 新版将聊天主区域和侧栏同时放在 bard-sidenav-container 内。
+        // 仅以最近的区域为准，保留对真正的历史列表和导航菜单的排除。
+        const main = 'bard-sidenav-content, ' + chatSelector;
+        const surface = element.closest(main + ', bard-sidenav, side-navigation-content, bard-sidenav-container, side-navigation-v2');
+        return !!surface && !surface.matches(main);
     }
 
     function isMessageShareExportMenuButton(menuBtn) {
@@ -302,27 +279,36 @@
     }
 
     function findOpenRoleMenu() {
-        const menus = Array.from(document.querySelectorAll('[role="menu"]'));
-        return menus.find(menu => {
-            if (menu.querySelector('.deepshare-menu-md-button')) return false;
-            return isConversationActionsMenu(menu);
-        }) || null;
+        const recent = hasRecentHeaderMenuClick();
+        const selector = recent
+            ? '.mat-mdc-menu-panel.conversation-actions-menu .mat-mdc-menu-content, .mat-mdc-menu-panel.conversation-actions-menu-panel .mat-mdc-menu-content, [role="menu"]'
+            : 'gem-menu[role="menu"]';
+        for (const menu of document.querySelectorAll(selector)) {
+            if (menu.closest('[hidden], [aria-hidden="true"], mat-card[data-test-id="card-container"], uploader, toolbox-drawer, .simplified-input-menu, .menu-list-container')) continue;
+            if (isInsideSidebarSurface(menu) || menu.querySelector('.deepshare-menu-md-button')) continue;
+            if (isConversationActionsMenu(menu, recent) && menu.getClientRects().length) return menu;
+        }
+        return null;
     }
 
-    function isConversationActionsMenu(menu) {
-        if (!menu) return false;
-        if (menu.matches?.('gem-menu[panelclass="share-dropdown-menu"]')) {
-            return isHeaderMenuClicked && headerMenuButtonTestId === 'share-and-export-menu-button';
+    function isConversationActionsMenu(menu, recent) {
+        if (menu.matches('gem-menu[panelclass="share-dropdown-menu"]')) {
+            return recent && headerMenuButtonTestId === 'share-and-export-menu-button';
         }
-        if (isInsideSidebarSurface(menu) || menu.closest('mat-card[data-test-id="card-container"], uploader, toolbox-drawer, .simplified-input-menu, .menu-list-container')) {
-            return false;
-        }
-
+        if (menu.querySelector('.deepshare-canvas-docx-button')) return false;
         if (menu.closest('.mat-mdc-menu-panel.conversation-actions-menu, .mat-mdc-menu-panel.conversation-actions-menu-panel')) {
+            return recent && menu.matches('.mat-mdc-menu-content');
+        }
+        // 新版没有 share/pin 标识。必须由当前对话的三点打开，且两个原生操作同时存在。
+        if (recent && headerMenuButtonTestId === 'conversation-actions-menu-icon-button' &&
+            menu.matches('div[role="menu"]') && menu.querySelector(nativeDocs) && menu.querySelector(deleteAction)) {
             return true;
         }
 
-        return (isHeaderMenuClicked || isLikelyHeaderConversationOverlayMenu(menu)) && hasConversationActionsMenuItems(menu);
+        // 保留经典界面通过键盘打开浮层的路径。
+        const overlay = menu.matches('gem-menu') &&
+            menu.closest('.cdk-overlay-connected-position-bounding-box, .cdk-overlay-pane');
+        return (recent || overlay) && hasConversationActionsMenuItems(menu);
     }
 
     function hasConversationActionsMenuItems(menu) {
@@ -331,19 +317,8 @@
             !!menu.querySelector('[data-test-id="rename-button"], [data-test-id="delete-button"]');
     }
 
-    function isLikelyHeaderConversationOverlayMenu(menu) {
-        if (!menu || menu.tagName !== 'GEM-MENU') return false;
-        if (!hasConversationActionsMenuItems(menu)) return false;
-        if (isInsideSidebarSurface(menu) || menu.closest('mat-card[data-test-id="card-container"], uploader, toolbox-drawer, .simplified-input-menu, .menu-list-container')) {
-            return false;
-        }
-
-        const overlayBox = menu.closest('.cdk-overlay-connected-position-bounding-box');
-        const overlayPane = menu.closest('.cdk-overlay-pane');
-        return !!(overlayBox || overlayPane);
-    }
-
     let isSelectionMode = false;
+    let activeTurns = [];
     let selectedFormat = 'md';
     let currentConversationId = getConversationId();
 
@@ -361,6 +336,8 @@
             const newConvId = getConversationId();
             if (newConvId !== currentConversationId) {
                 currentConversationId = newConvId;
+                clearHeaderMenuState();
+                sidebarMenuActive = false;
                 if (isSelectionMode) {
                     console.debug('DeepShare: Conversation changed, exiting selection mode');
                     exitGeminiSelectionMode();
@@ -368,13 +345,16 @@
             }
         }
 
-        if (isSelectionMode && document.querySelector('.gemini-selection-bar.is-active') &&
-            document.querySelector('user-query:not(.deepshare-gemini-turn), model-response:not(.deepshare-gemini-turn)')) {
-            addSelectionCheckboxes();
-            updateSelectionCount();
-        }
+        if (!isSelectionMode || !document.querySelector('.gemini-selection-bar.is-active')) return;
+        const turns = getConversationTurns();
+        if (activeTurns.length === turns.length &&
+            turns.every((turn, i) => turn === activeTurns[i] && turn.querySelector('.gemini-message-checkbox'))) return;
+        const current = new Set(turns);
+        for (const turn of activeTurns) if (!current.has(turn)) clearSelectionTurn(turn);
+        addSelectionCheckboxes(turns);
+        updateSelectionCount();
     });
-    conversationObserver.observe(document, { childList: true, subtree: true });
+    conversationObserver.observe(document, { childList: true, subtree: true, attributeFilter: ['hidden', 'aria-hidden'] });
 
     async function toggleGeminiSelectionMode(format) {
         if (isSelectionMode) {
@@ -389,29 +369,27 @@
         const loadingTextEl = injectLoadingSelectionBar();
 
         try {
-            // Wait for all history to be pulled into the DOM
             await autoLoadAllHistory(loadingTextEl);
-        } finally {
-            // Proceed even if auto-load had issues
+        } catch (error) {
+            console.warn('DeepShare: Could not load older Gemini messages', error);
         }
-
-        if (!isSelectionMode) return; // User might have navigated away during load
+        if (!isSelectionMode || !loadingTextEl.isConnected) return;
 
         // Phase 2: Inject selection UI (checkboxes) into all loaded turns
         document.body.classList.add('gemini-selection-mode');
-        addSelectionCheckboxes();
-
-        // Phase 3: Transition the selection bar from "loading" state to "active" state
+        // 在同一帧读取最新节点并激活，包含自动加载结束后才挂载的消息。
         requestAnimationFrame(() => {
+            if (!isSelectionMode || !loadingTextEl.isConnected) return;
+            addSelectionCheckboxes();
             transitionSelectionBarToActive();
             updateSelectionCount();
         });
     }
 
-    function addSelectionCheckboxes() {
+    function addSelectionCheckboxes(turns = getConversationTurns()) {
+        activeTurns = [...turns];
         // 用户已缩小选择范围时，不自动选中新加载的消息。
         const selectNew = !document.querySelector('.gemini-message-checkbox:not(:checked)');
-        const turns = getConversationTurns();
         turns.forEach((turn, index) => {
             turn.classList.add('deepshare-gemini-turn');
             if (turn.querySelector('.gemini-message-checkbox-wrapper')) return;
@@ -429,7 +407,7 @@
     }
 
     function handleContainerClick(e) {
-        if (e.target.closest('.gemini-message-checkbox-wrapper')) return;
+        if (e.target.closest('.gemini-message-checkbox-wrapper, button, a, input, [role="button"], [role="toolbar"]')) return;
         const checkbox = this.querySelector('.gemini-message-checkbox');
         if (checkbox) {
             checkbox.checked = !checkbox.checked;
@@ -437,15 +415,18 @@
         }
     }
 
+    function clearSelectionTurn(turn) {
+        turn.querySelector('.gemini-message-checkbox-wrapper')?.remove();
+        turn.removeEventListener('click', handleContainerClick);
+        turn.classList.remove('deepshare-gemini-turn', 'is-selected');
+    }
+
     function exitGeminiSelectionMode() {
         isSelectionMode = false;
         document.body.classList.remove('gemini-selection-mode');
 
-        document.querySelectorAll('.gemini-message-checkbox-wrapper').forEach(el => el.remove());
-        document.querySelectorAll('user-query, model-response, .deepshare-gemini-turn').forEach(el => {
-            el.removeEventListener('click', handleContainerClick);
-            el.classList.remove('deepshare-gemini-turn', 'is-selected');
-        });
+        activeTurns.forEach(clearSelectionTurn);
+        activeTurns = [];
 
         const bar = document.querySelector('.gemini-selection-bar');
         if (bar) bar.remove();
@@ -647,17 +628,10 @@
             return checkbox && checkbox.checked;
         });
 
+        const readTurn = window.DeepShareGeminiDom.createTurnReader();
         const messages = selectedTurns.map(turn => {
             const role = getTurnRole(turn);
-            const container = role === 'user'
-                ? turn.querySelector('.query-text')
-                : turn.querySelector('.model-response-text message-content') ||
-                    turn.querySelector('structured-content-container.model-response-text message-content') ||
-                    turn.querySelector('message-content');
-            const content = container
-                ? window.extractGeminiContentWithFormulas(container)
-                : extractGenericTurnMarkdown(turn, role);
-            return { role, content };
+            return { role, content: readTurn(turn, role) };
         }).filter(message => message.content.trim());
 
         // 在添加标题、角色和来源链接之前判断正文，单行消息也可以导出。
@@ -695,59 +669,13 @@
         const oldTurns = Array.from(document.querySelectorAll('user-query, model-response'));
         if (oldTurns.length) return oldTurns;
 
-        const headings = Array.from(document.querySelectorAll('h1, h2, h3, [role="heading"]'))
-            .filter(el => /^(你说|Gemini 说)\b/.test((el.textContent || '').replace(/\s+/g, ' ').trim()));
-
-        const turns = [];
-        const seen = new Set();
-        headings.forEach(heading => {
-            const role = (heading.textContent || '').includes('你说') ? 'user' : 'assistant';
-            const turn = findMessageBlockFromHeading(heading, role);
-            if (turn && !seen.has(turn)) {
-                seen.add(turn);
-                turn.dataset.deepshareRole = role;
-                turns.push(turn);
-            }
-        });
-
-        return turns.sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1);
-    }
-
-    function findMessageBlockFromHeading(heading, role) {
-        const oppositeLabel = role === 'user' ? 'Gemini 说' : '你说';
-        let node = heading;
-        let candidate = heading.parentElement || heading;
-
-        while (node.parentElement && node.parentElement !== document.body) {
-            const parent = node.parentElement;
-            const text = (parent.textContent || '').replace(/\s+/g, ' ').trim();
-            if (text.includes(oppositeLabel)) return candidate;
-            candidate = parent;
-            node = parent;
-        }
-
-        return candidate;
+        return window.DeepShareGeminiDom.findTurns();
     }
 
     function getTurnRole(turn) {
         if (turn.tagName === 'USER-QUERY') return 'user';
         if (turn.tagName === 'MODEL-RESPONSE') return 'assistant';
-        if (turn.dataset.deepshareRole) return turn.dataset.deepshareRole;
-        const text = (turn.textContent || '').replace(/\s+/g, ' ').trim();
-        return text.includes('你说') && !text.includes('Gemini 说') ? 'user' : 'assistant';
-    }
-
-    function extractGenericTurnMarkdown(turn, role = getTurnRole(turn)) {
-        const headingText = Array.from(turn.querySelectorAll('h1, h2, h3, [role="heading"]'))
-            .map(el => (el.textContent || '').replace(/\s+/g, ' ').trim())
-            .find(text => role === 'user' ? text.startsWith('你说') : text.startsWith('Gemini 说'));
-        const clone = turn.cloneNode(true);
-        clone.querySelectorAll('button, svg, menu, [role="menu"], [role="heading"], h1, h2, h3, h4, h5, h6, textarea, input, .gemini-message-checkbox-wrapper, .deepshare-gemini-docx-btn, [aria-hidden="true"]').forEach(el => el.remove());
-        const content = window.extractGeminiContentWithFormulas(clone).trim();
-
-        if (content) return content;
-        if (role === 'user' && headingText) return headingText.replace(/^你说\s*/, '').trim();
-        return '';
+        return turn.dataset.deepshareRole;
     }
 
     function downloadMarkdownFile(content, title) {
@@ -828,7 +756,18 @@
         return { signature, count: topLevel.length };
     }
 
-    function findGeminiHistoryScroller() {
+    function findGeminiHistoryScroller(first) {
+        const chat = document.querySelector(chatSelector);
+        if (chat) {
+            if (!first || !chat.contains(first)) return null;
+            // 新版聊天记录和代码框都有独立的滚动区，只沿首条消息向上查找。
+            for (let el = first.parentElement; el; el = el.parentElement) {
+                if ((el.scrollHeight > el.clientHeight || el.hasAttribute('data-has-overflow-y')) &&
+                    /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) return el;
+                if (el === chat) break;
+            }
+            return null;
+        }
         return document.querySelector('infinite-scroller[data-test-id="chat-history-container"]') ||
             document.querySelector('[data-test-id="chat-history-container"]') ||
             document.querySelector('infinite-scroller.chat-history') ||
@@ -836,18 +775,25 @@
     }
 
     function getHistoryLoadState() {
-        const scroller = findGeminiHistoryScroller();
+        const turns = getConversationTurns();
+        const scroller = findGeminiHistoryScroller(turns[0]);
+        if (turns[0]?.matches('section[data-test-id="user-query"], ' + responseSection)) {
+            // content-visibility 会使高度不断变化。以首条回答的标识和消息数判断是否加载了更早的对话。
+            const firstAnswer = turns.find(turn => getTurnRole(turn) === 'assistant');
+            return {
+                scroller, turns: turns.length,
+                firstAnswer: firstAnswer?.querySelector('[data-model-response-turn-id]')?.dataset.modelResponseTurnId
+            };
+        }
         return {
-            turns: getConversationTurns().length,
+            scroller, turns: turns.length,
             scrollHeight: scroller ? scroller.scrollHeight : 0,
-            scrollTop: scroller ? scroller.scrollTop : 0,
             fingerprint: computeDOMFingerprint()
         };
     }
 
     // Scroll the real Gemini history container to trigger loading older messages.
-    function scrollHistoryToTop() {
-        const scroller = findGeminiHistoryScroller();
+    function scrollHistoryToTop(scroller) {
         if (!scroller) return false;
 
         try {
@@ -862,6 +808,7 @@
 
     // Click the top node to trigger loading more history in older Gemini UIs.
     function clickTopNode() {
+        if (document.querySelector(chatSelector)) return false;
         const selector = getFingerprintSelectors().join(',');
         const nodes = Array.from(document.querySelectorAll(selector));
 
@@ -889,6 +836,9 @@
     }
 
     function hasHistoryLoadStateChanged(beforeState, currentState) {
+        if (!beforeState.fingerprint || !currentState.fingerprint) {
+            return currentState.turns !== beforeState.turns || currentState.firstAnswer !== beforeState.firstAnswer;
+        }
         return currentState.turns !== beforeState.turns ||
             currentState.scrollHeight !== beforeState.scrollHeight ||
             currentState.fingerprint.signature !== beforeState.fingerprint.signature ||
@@ -928,11 +878,9 @@
     async function autoLoadAllHistory(textEl) {
         console.debug('DeepShare: Starting auto-load of conversation history...');
 
-        // Fast-path: If the conversation currently has 10 or fewer turns, 
-        // it's almost certainly not truncated, so skip the auto-load entirely.
+        // 窄屏或分批加载时，初始消息可能很少，但已经有历史占位节点。
         const currentTurns = getConversationTurns().length;
-        if (currentTurns <= 10) {
-            console.debug('DeepShare: Conversation has 10 or fewer turns. Skipping auto-load.');
+        if (currentTurns <= 10 && !document.querySelector(chatSelector)?.querySelector('[data-testid="older-turns-placeholder"]')) {
             return;
         }
 
@@ -940,11 +888,11 @@
         const maxAttempts = 50;
         const autoScrollTimeoutMs = await getGeminiAutoScrollTimeoutMs();
 
-        while (attempt < maxAttempts) {
+        while (attempt < maxAttempts && isSelectionMode && textEl?.isConnected) {
             attempt++;
             const beforeState = getHistoryLoadState();
 
-            const triggered = scrollHistoryToTop() || clickTopNode();
+            const triggered = scrollHistoryToTop(beforeState.scroller) || clickTopNode();
             if (!triggered) {
                 console.debug('DeepShare: Could not find history scroller or top node, stopping auto-load.');
                 break;

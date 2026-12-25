@@ -7,7 +7,12 @@
     'use strict';
 
     let lastUrl = location.href;
+    const { byTestId } = window.DeepShareGeminiDom;
+    const moreSelector = byTestId('response-more-button', 'more-menu-button', 'share-and-export-menu-button');
+    const docsSelector = byTestId('response-export-docs-item', 'export-to-docs-button', 'export-docs-button');
+    const gmailSelector = byTestId('response-export-gmail-item', 'export-to-gmail-button', 'export-gmail-button');
     let activeMessageContainer = null;
+    let waitForResponseMenuUntil = 0;
     console.debug('DeepShare: Initializing DOCX button injection for Gemini');
 
     function findAndInjectButtons() {
@@ -21,81 +26,58 @@
             if (copyButton && !container.querySelector('.deepshare-gemini-docx-btn')) {
                 injectButton(copyButton, container);
             }
-
-            // 2. Handle "More" menu listener to track active message
-            const moreButton = container.querySelector('[data-test-id="more-menu-button"] button, button[data-test-id="more-menu-button"]');
-            if (moreButton && !moreButton.dataset.deepshareListenerAttached) {
-                moreButton.dataset.deepshareListenerAttached = 'true';
-                moreButton.addEventListener('click', () => {
-                    activeMessageContainer = moreButton.closest('model-response');
-                    console.debug('DeepShare: More menu opened, tracking message container');
-                    // Wait for the menu overlay to appear
-                    setTimeout(injectMarkdownButtonToResponseMoreMenu, 100);
-                });
-            }
         });
 
         findAndInjectNewUiButtons();
     }
 
     function findAndInjectNewUiButtons() {
-        const copyButtons = document.querySelectorAll('button[aria-label="复制"], button[aria-label="Copy"], button[aria-label*="复制回复"], button[aria-label*="Copy response"]');
-
-        copyButtons.forEach(copyButton => {
-            const messageContainer = findClosestMessageContainer(copyButton, 'assistant');
-            if (!messageContainer) return;
-
+        const copyButtons = document.querySelectorAll([
+            'button[data-testid="response-copy-button"]', 'button[data-test-id="response-copy-button"]',
+            'button[data-test-id="copy-button"]', 'button[aria-label="复制"]', 'button[aria-label="Copy"]',
+            'button[aria-label*="复制回复"]', 'button[aria-label="复制回答"]', 'button[aria-label*="Copy response"]'
+        ].join(','));
+        let turns;
+        const getTurns = () => turns ??= window.DeepShareGeminiDom.findTurns();
+        for (const copyButton of copyButtons) {
+            if (copyButton.closest('pre, code, code-block, [data-testid="code-block"], [data-testid="mermaid-code-block"], [role="menu"], user-query, [hidden], [aria-hidden="true"], .deepshare-gemini-docx-btn')) continue;
+            const messageContainer = findClosestMessageContainer(copyButton, getTurns);
+            if (!messageContainer) continue;
+            // 新版正文中的表格、代码和图表也可能提供同名复制按钮。
+            if (messageContainer.matches(window.DeepShareGeminiDom.responseSection) &&
+                copyButton.closest('[data-model-response-turn-id]')) continue;
             const actionRow = findActionRow(copyButton, messageContainer);
-            if (!actionRow || actionRow.querySelector('.deepshare-gemini-docx-btn')) return;
-
-            injectNewUiButton(copyButton, actionRow);
-        });
-
-        const moreButtons = document.querySelectorAll('[data-test-id="more-menu-button"] button, button[data-test-id="more-menu-button"]');
-        moreButtons.forEach(moreButton => {
-            const messageContainer = findClosestMessageContainer(moreButton, 'assistant');
-            if (!messageContainer || moreButton.dataset.deepshareListenerAttached) return;
-
-            moreButton.dataset.deepshareListenerAttached = 'true';
-            moreButton.addEventListener('click', () => {
-                activeMessageContainer = messageContainer;
-                console.debug('DeepShare: New UI more menu opened, tracking message container');
-                setTimeout(injectMarkdownButtonToResponseMoreMenu, 100);
-            });
-        });
+            if (actionRow && !actionRow.querySelector('.deepshare-gemini-docx-btn')) {
+                injectNewUiButton(copyButton, actionRow);
+            }
+        }
     }
+
+    // 委托到文档，支持 Gemini 替换工具栏或延迟挂载菜单。
+    document.addEventListener('click', (event) => {
+        if (event.target.closest('.deepshare-menu-md-button')) return;
+        waitForResponseMenuUntil = 0;
+        const trigger = event.target.closest(moreSelector);
+        activeMessageContainer = trigger && findClosestMessageContainer(trigger);
+        if (!activeMessageContainer) return;
+        waitForResponseMenuUntil = Date.now() + 1500;
+        setTimeout(injectMarkdownButtonToResponseMoreMenu, 100);
+    }, true);
 
     function findActionRow(button, messageContainer) {
         let node = button.parentElement;
         while (node && node !== messageContainer) {
-            const actionButtons = node.querySelectorAll('button[aria-label], button[data-test-id]');
+            const actionButtons = node.querySelectorAll('button[aria-label], button[data-test-id], button[data-testid]');
             if (actionButtons.length >= 2) return node;
             node = node.parentElement;
         }
         return button.parentElement;
     }
 
-    function findClosestMessageContainer(element, expectedRole) {
-        const oldContainer = element.closest('model-response, user-query, [data-message-author-role="assistant"], [data-message-author-role="user"], article[data-author], article[data-turn]');
-        if (oldContainer) return oldContainer;
-
-        const roleLabel = expectedRole === 'user' ? '你说' : 'Gemini 说';
-        const oppositeLabel = expectedRole === 'user' ? 'Gemini 说' : '你说';
-        let node = element.parentElement;
-        let candidate = null;
-
-        while (node && node !== document.body) {
-            const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
-            if (text.includes(roleLabel)) {
-                candidate = node;
-            }
-            if (candidate && text.includes(oppositeLabel)) {
-                return candidate;
-            }
-            node = node.parentElement;
-        }
-
-        return candidate;
+    function findClosestMessageContainer(element, getTurns = window.DeepShareGeminiDom.findTurns) {
+        const response = element.closest('model-response, ' + window.DeepShareGeminiDom.responseSection);
+        if (response) return response;
+        return getTurns().find(turn => turn.dataset.deepshareRole === 'assistant' && turn.contains(element));
     }
 
     const observer = new MutationObserver(() => {
@@ -107,14 +89,18 @@
         if (currentUrl !== lastUrl) {
             console.debug(`DeepShare: URL changed to ${currentUrl}. Re-checking for buttons.`);
             lastUrl = currentUrl;
+            activeMessageContainer = null;
+            waitForResponseMenuUntil = 0;
             // A small delay can help ensure the new content is loaded
             setTimeout(findAndInjectButtons, 500);
         }
+        if (waitForResponseMenuUntil) injectMarkdownButtonToResponseMoreMenu();
     });
 
     observer.observe(document.body, {
         childList: true,
         subtree: true,
+        attributeFilter: ['hidden', 'aria-hidden']
     });
 
     // Initial injection check after a small delay
@@ -444,23 +430,34 @@
         const docxButton = document.createElement('button');
         const nativeClass = copyBtn.getAttribute('class');
         if (nativeClass) docxButton.className = nativeClass;
+        // 原生复制按钮用内联变量控制宽高。保持同样的点击区域，不复制原生行为和标识。
+        for (const prop of ['--x-width', '--x-height']) {
+            const size = copyBtn.style.getPropertyValue(prop);
+            if (size) docxButton.style.setProperty(prop, size);
+        }
         docxButton.classList.add('deepshare-gemini-new-ui-icon-btn');
         docxButton.setAttribute('type', 'button');
         docxButton.setAttribute('tabindex', copyBtn.getAttribute('tabindex') || '0');
         docxButton.setAttribute('aria-label', chrome.i18n?.getMessage('docxButton') || 'Save as Word');
         docxButton.setAttribute('title', chrome.i18n?.getMessage('docxButton') || 'Save as Word');
         docxButton.setAttribute('data-test-id', 'docx-button');
-        docxButton.innerHTML = createLumiMatIconHtml('docs');
+        const icon = window.DeepShareGeminiDom.createIcon('word');
+        const nativeIcon = copyBtn.querySelector('svg, span[aria-hidden="true"]');
+        if (nativeIcon) {
+            const style = getComputedStyle(nativeIcon);
+            const size = parseFloat(nativeIcon.matches('svg') ? style.width : style.fontSize);
+            if (size >= 14 && size <= 24) {
+                icon.style.width = icon.style.height = size + 'px';
+                icon.style.color = style.color;
+            }
+        }
+        docxButton.appendChild(icon);
 
         buttonWrapper.appendChild(docxButton);
         copyBtn.insertAdjacentElement('afterend', buttonWrapper);
 
         docxButton.addEventListener('click', handleDocxButtonClick);
         console.debug('DOCX button successfully injected for Gemini new UI');
-    }
-
-    function createLumiMatIconHtml(fontIcon) {
-        return `<mat-icon role="img" fonticon="${fontIcon}" class="mat-icon notranslate lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted lm-icon-l" aria-hidden="true" data-mat-icon-type="font" data-mat-icon-name="${fontIcon}" data-mat-icon-namespace="lumi-symbols"></mat-icon>`;
     }
 
     function createAdaptiveMatIconHtml(anchor, fontIcon) {
@@ -521,17 +518,24 @@
     }
 
     function injectMarkdownButtonToResponseMoreMenu() {
+        if (Date.now() > waitForResponseMenuUntil || !activeMessageContainer?.isConnected) {
+            waitForResponseMenuUntil = 0;
+            return;
+        }
         // 查找 AI 回复“更多”按钮弹出的菜单内容
         const menuContents = document.querySelectorAll('.mat-mdc-menu-panel .mat-mdc-menu-content, gem-menu[role="menu"], [role="menu"]');
 
-        menuContents.forEach(menuContent => {
-            // 检查是否已经注入过按钮
+        for (const menuContent of menuContents) {
+            if (!menuContent.getClientRects().length || menuContent.closest('[hidden], [aria-hidden="true"]')) continue;
+            if (menuContent.querySelector('[data-test-id="delete-button"], [data-testid="delete-button"], .deepshare-export-full-md, .deepshare-canvas-md-button')) continue;
             if (menuContent.querySelector('.deepshare-menu-md-button')) {
+                waitForResponseMenuUntil = 0;
                 return;
             }
 
             if (menuContent.tagName === 'GEM-MENU') {
                 injectMarkdownButtonToGemResponseMoreMenu(menuContent);
+                if (menuContent.querySelector('.deepshare-menu-md-button')) waitForResponseMenuUntil = 0;
                 return;
             }
 
@@ -542,13 +546,21 @@
                 if (!pattern.test(text)) return false;
                 return !Array.from(item.children || []).some(child => pattern.test(child.textContent || ''));
             });
-            const exportToDocsButton = menuContent.querySelector('button[aria-label*="Google 文档"], button[aria-label*="Google Docs"]') ||
+            const exportToDocsButton = menuContent.querySelector(docsSelector + ', button[aria-label*="Google 文档"], button[aria-label*="Google Docs"]') ||
                 findMenuItemByText(/Google 文档|Google Docs/);
-            const exportToGmailButton = menuContent.querySelector('button[aria-label*="Gmail"]') ||
+            const exportToGmailButton = menuContent.querySelector(gmailSelector + ', button[aria-label*="Gmail"]') ||
                 findMenuItemByText(/Gmail/);
 
-            const targetAnchor = exportToDocsButton || exportToGmailButton;
-            if (!targetAnchor) {
+            const target = exportToDocsButton || exportToGmailButton;
+            if (!target) continue;
+            waitForResponseMenuUntil = 0;
+            const targetAnchor = window.DeepShareGeminiDom.menuItem(target, menuContent);
+            if (menuContent.matches('div[role="menu"]') && !menuContent.closest('.mat-mdc-menu-panel')) {
+                const button = window.DeepShareGeminiDom.createMenuButton(
+                    targetAnchor, chrome.i18n?.getMessage('saveAsMarkdown') || 'Save as Markdown', 'deepshare-menu-md-button', 'markdown'
+                );
+                targetAnchor.before(button);
+                button.addEventListener('click', handleResponseMoreMarkdownClick);
                 return;
             }
 
@@ -574,37 +586,13 @@
             // 在菜单顶部插入
             targetAnchor.parentNode.insertBefore(mdButton, targetAnchor);
 
-            // 点击事件
-            mdButton.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                if (!activeMessageContainer) {
-                    console.error('DeepShare: No active message container found');
-                    return;
-                }
-
-                // Precisely select the main response content (not thoughts)
-                // Main response is inside: structured-content-container.model-response-text > message-content
-                let markdown = getGeminiContentFromContainer(activeMessageContainer);
-                if (markdown) {
-
-                    // Append URL if enabled
-                    const data = await chrome.storage.sync.get(['includeGeminiChatLink']);
-                    if (data.includeGeminiChatLink === true) {
-                        markdown += `\n\n*${chrome.i18n?.getMessage('sourceConversationLabel')}: ${window.location.href}*\n*${chrome.i18n?.getMessage('exportedViaDeepShare')}*\n`;
-                    }
-
-                    downloadMarkdownFile(markdown);
-                }
-
-                // 关闭菜单
-                const backdrop = document.querySelector('.cdk-overlay-backdrop');
-                if (backdrop) backdrop.click();
-            });
-        });
+            mdButton.addEventListener('click', handleResponseMoreMarkdownClick);
+            return;
+        }
     }
 
     function injectMarkdownButtonToGemResponseMoreMenu(menuContent) {
-        const targetAnchor = menuContent.querySelector('gem-menu-item[data-test-id="export-to-docs-button"]') ||
+        const targetAnchor = menuContent.querySelector('gem-menu-item[data-test-id="export-to-docs-button"], gem-menu-item[data-test-id="export-docs-button"]') ||
             menuContent.querySelector('gem-menu-item[role="menuitem"]');
         if (!targetAnchor || !activeMessageContainer) return;
 
@@ -667,11 +655,13 @@
 
     async function handleResponseMoreMarkdownClick(e) {
         e.stopPropagation();
-        if (!activeMessageContainer) {
+        if (!activeMessageContainer?.isConnected) {
             console.error('DeepShare: No active message container found');
             return;
         }
 
+        const plainMenu = e.currentTarget.closest('div[role="menu"]:not(.mat-mdc-menu-panel)');
+        if (plainMenu) window.DeepShareGeminiDom.dismissMenu(plainMenu);
         let markdown = getGeminiContentFromContainer(activeMessageContainer);
         if (markdown) {
             const data = await chrome.storage.sync.get(['includeGeminiChatLink']);
@@ -682,7 +672,7 @@
             downloadMarkdownFile(markdown);
         }
 
-        closeOpenResponseMoreMenu();
+        if (!plainMenu) closeOpenResponseMoreMenu();
     }
 
     function closeOpenResponseMoreMenu() {
@@ -715,9 +705,7 @@
     function getGeminiContent(button) {
         // Traverse up to find the message container
         // Structure: model-response > ... > message-content
-        const messageContainer = button.closest('model-response') ||
-            button.closest('user-query') ||
-            findClosestMessageContainer(button, 'assistant'); // Fallback for newer structure
+        const messageContainer = findClosestMessageContainer(button);
 
         if (!messageContainer) {
             console.error('DeepShare: Could not find message container');
@@ -730,23 +718,6 @@
     }
 
     function getGeminiContentFromContainer(messageContainer) {
-        const contentElement = messageContainer.querySelector('.model-response-text message-content') ||
-            messageContainer.querySelector('structured-content-container.model-response-text message-content') ||
-            messageContainer.querySelector('message-content'); // Fallback for older structure
-
-        if (contentElement) {
-            return window.extractGeminiContentWithFormulas(contentElement);
-        }
-
-        const clone = messageContainer.cloneNode(true);
-        clone.querySelectorAll('button, svg, menu, [role="menu"], [role="heading"], h1, h2, h3, h4, h5, h6, textarea, input, .deepshare-gemini-docx-btn, [aria-hidden="true"]').forEach(el => el.remove());
-        const content = window.extractGeminiContentWithFormulas(clone).trim();
-
-        if (!content) {
-            console.error('DeepShare: Could not find content element');
-            return null;
-        }
-
-        return content;
+        return window.DeepShareGeminiDom.extractTurn(messageContainer, 'assistant');
     }
 })();

@@ -181,6 +181,7 @@
                 "scripts/copyGeminiMath.js",
                 "scripts/docxConverter.js",
                 "scripts/extractGeminiContent.js",
+                "scripts/geminiDom.js",
                 "scripts/injectGeminiButton.js",
                 "scripts/injectGeminiCanvasButton.js",
                 "scripts/injectGeminiExportMenu.js"

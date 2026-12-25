@@ -202,7 +202,7 @@ window.extractGeminiContentWithFormulas = function (container) {
                     }
 
                     // Handle strong/bold
-                    if (n.tagName === 'STRONG') {
+                    if (n.tagName === 'STRONG' || n.tagName === 'B') {
                         cellText += '**';
                         n.childNodes.forEach(processCellNode);
                         cellText += '**';
@@ -210,7 +210,7 @@ window.extractGeminiContentWithFormulas = function (container) {
                     }
 
                     // Handle emphasis/italic
-                    if (n.tagName === 'EM') {
+                    if (n.tagName === 'EM' || n.tagName === 'I') {
                         cellText += '*';
                         n.childNodes.forEach(processCellNode);
                         cellText += '*';

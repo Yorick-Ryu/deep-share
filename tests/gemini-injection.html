@@ -1,0 +1,407 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Gemini 菜单测试</title>
+<link rel="stylesheet" href="../styles/gemini.css">
+<style>
+    gem-menu, gem-menu-item, bard-sidenav-content, bard-sidenav { display: block }
+    [role="menu"] { width: 260px }
+    .docs-item { display: flex; align-items: center; height: 36px; padding-inline: 9px; gap: 8px }
+    .docs-item span { font: 500 13px/18px sans-serif }
+    .docs-item svg { width: 16px; height: 16px }
+    .font-item { display: flex; align-items: center; box-sizing: border-box; height: 37px; padding: 8px; font: 400 16px/21px sans-serif }
+    .font-item > span { width: 18px; overflow: hidden; margin-inline-end: 10px }
+    .font-item > div { font-size: 14px }
+</style>
+<body>
+<pre id="results">测试中…</pre>
+<!-- 复现同一个侧栏外壳内的历史列表、宽屏和窄屏聊天区。 -->
+<side-navigation-v2>
+    <bard-sidenav-container>
+        <bard-sidenav><button data-test-id="conversation-actions-menu-icon-button">历史对话</button></bard-sidenav>
+        <bard-sidenav-content>
+            <declared-route-island-page>
+                <div data-test-id="chat-container">
+                    <header>
+                        <div data-test-id="mobile-header-trailing-slot">
+                            <span><button data-test-id="conversation-actions-menu-icon-button"><span>窄屏</span></button></span>
+                        </div>
+                        <button data-test-id="conversation-actions-menu-icon-button">宽屏</button>
+                    </header>
+                    <div id="turns"></div>
+                </div>
+            </declared-route-island-page>
+        </bard-sidenav-content>
+    </bard-sidenav-container>
+</side-navigation-v2>
+<top-bar-actions><conversation-actions-icon><button>经典界面</button></conversation-actions-icon></top-bar-actions>
+<div id="portal"></div>
+<script>
+const loadErrors = [];
+window.addEventListener('error', e => loadErrors.push(e.message || e.target.src), true);
+window.chrome = window.chrome || {};
+chrome.i18n = { getMessage: (key, values) => ({
+    docxButton: '保存为Word', saveAsMarkdown: '保存为Markdown', itemsSelected: '已选择 ' + values?.[0] + ' 项',
+    selectAllButton: '全选', selectAllResponsesButton: '全选回答', selectAllQuestions: '全选问题',
+    confirmExport: '确认导出', cancelButton: '取消'
+}[key] || key) };
+chrome.storage = {
+    sync: { get(keys, callback) {
+        const data = {enableFormulaCopy: true, formulaFormat: 'latex'};
+        callback?.(data);
+        return Promise.resolve(data);
+    } },
+    onChanged: { addListener() {} }
+};
+let docx = '', markdown = '', formula = '';
+window.showToastNotification = () => {};
+Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { formula = text; }}});
+document.addEventListener('deepshare:convertToDocx', e => { docx = e.detail.messages.content; });
+document.addEventListener('click', e => {
+    if (e.target.matches('a[download]')) {
+        e.preventDefault();
+        markdown = fetch(e.target.href).then(response => response.text());
+    }
+});
+</script>
+<script src="../scripts/common.js"></script>
+<script src="../scripts/copyGeminiMath.js"></script>
+<script src="../scripts/extractGeminiContent.js"></script>
+<script src="../scripts/geminiDom.js"></script>
+<script src="../scripts/injectGeminiButton.js"></script>
+<script src="../scripts/injectGeminiCanvasButton.js"></script>
+<script src="../scripts/injectGeminiExportMenu.js"></script>
+<script>
+(async () => {
+    const $ = selector => document.querySelector(selector);
+    const count = selector => document.querySelectorAll(selector).length;
+    const results = $('#results');
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const passed = [];
+    const check = (ok, message) => { if (!ok) throw new Error(message); passed.push('PASS ' + message); };
+    const portal = $('#portal');
+    const turns = $('#turns');
+    const docs = '<div role="menuitem" class="docs-item"><svg></svg><div><span data-test-id="export-to-docs-button">Docs</span></div></div>';
+    const del = '<button data-test-id="delete-button">Delete</button>';
+    const plain = content => '<div role="menu">' + content + '</div>';
+    const pair = () => count('.deepshare-export-full-md') === 1 && count('.deepshare-export-full-word') === 1;
+    const wide = $('header > button');
+    const narrow = $('header button span');
+    const actions = '<div><button data-test-id="copy-button">Copy</button><button data-test-id="more-menu-button">More</button></div>';
+    const open = async (trigger, html, delayMs = 35) => {
+        portal.replaceChildren();
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        portal.innerHTML = html;
+        await delay(delayMs);
+    };
+    portal.addEventListener('keydown', e => { if (e.key === 'Escape') portal.replaceChildren(); });
+    try {
+        if (loadErrors.length) throw new Error(loadErrors.join('\n'));
+        turns.innerHTML = '<section><h5>你说 第一问</h5><button aria-label="复制">Copy</button></section>' +
+            '<section><h6>Gemini 说</h6><h2>解答</h2><p>第一答 <span class="math-inline" data-math="x+1"></span></p>' +
+            '<pre><code>代码</code><button aria-label="复制">Copy</button></pre>' + actions + '</section>' +
+            '<section><h5>你说</h5><p>第二问</p></section><section><h6>Gemini 说</h6><p>5</p>' + actions + '</section>';
+        await open(narrow, plain(docs), 160);
+        check(!$('.deepshare-export-full-md'), '只有 Docs 时不注入');
+        $('#portal [role="menu"]').insertAdjacentHTML('beforeend', del);
+        await delay(30);
+        check(pair() && count('[role="menu"] > .deepshare-gemini-plain-item') === 2, '窄屏延迟菜单，正确处理内嵌图标');
+        for (const item of document.querySelectorAll('.deepshare-gemini-plain-item')) {
+            const row = $('.docs-item');
+            const rect = el => el.getBoundingClientRect();
+            check(rect(item).height === rect(row).height &&
+                rect(item.querySelector('svg')).left === rect(row.querySelector('svg')).left &&
+                rect(item.querySelector('svg')).width === rect(row.querySelector('svg')).width &&
+                rect(item.querySelector('span')).left === rect(row.querySelector('span')).left &&
+                getComputedStyle(item.querySelector('span')).fontSize === getComputedStyle(row.querySelector('span')).fontSize,
+                item.textContent + ' 与 Docs 的图标、文字和行高对齐');
+        }
+        const clippedMenu = $('#portal [role="menu"]');
+        clippedMenu.style.maxHeight = '80px';
+        clippedMenu.scrollTop = clippedMenu.scrollHeight;
+        check(clippedMenu.scrollTop > 0 && clippedMenu.lastElementChild.matches('[data-test-id="delete-button"]'), '限高菜单可滚动到原生删除项');
+        clippedMenu.style.maxHeight = '';
+        portal.appendChild(document.createElement('div'));
+        await delay(25);
+        check(pair(), '重复渲染不增加按钮');
+        $('.deepshare-export-full-word').click();
+        await delay(600);
+        const bar = $('.gemini-selection-bar');
+        check(bar.scrollWidth <= bar.clientWidth && bar.scrollHeight <= bar.clientHeight,
+            '选择栏操作无需滚动，页面宽度 ' + innerWidth);
+        check(!$('#portal [role="menu"]') && $('.gemini-selection-bar.is-active'), '关闭弹层并进入选择模式');
+        check(count('.gemini-message-checkbox:checked') === 4, '中文问答识别四条消息');
+        $('.select-all-user').click();
+        turns.insertAdjacentHTML('beforeend','<section><h5>你说 新问题</h5></section>');
+        await delay(25);
+        check(count('.gemini-message-checkbox') === 5 && count('.gemini-message-checkbox:checked') === 2, '迟到消息不扩大部分选择');
+        $('.confirm-export').click();
+        await delay(30);
+        check(docx.includes('## 解答') && docx.includes('$x+1$') && docx.endsWith('5') && !/第一问|第二问|新问题|Copy/.test(docx), 'Word 只导出选中回答，保留标题和公式');
+        await open(wide, plain(docs + del));
+        check(pair(), '宽屏对话菜单重新打开');
+        $('.deepshare-export-full-md').click();
+        await delay(90);
+        $('.confirm-export').click();
+        await delay(30);
+        const full = await markdown;
+        check(full.includes('第一问') && full.includes('第二问') && full.includes('新问题') && !full.includes('Gemini 说'), 'Markdown 完整对话与标题回退');
+        check(count('.deepshare-gemini-docx-btn') === 2 && !$('pre .deepshare-gemini-docx-btn'), '每条回答仅一个 Word，排除提问和代码');
+        $('section:nth-child(4) .deepshare-gemini-docx-btn button').click();
+        await delay(25);
+        check(docx === '5', '单条 Word 不混入相邻消息');
+        await open($('section:nth-child(4) [data-test-id="more-menu-button"]'), plain(''), 160);
+        $('#portal [role="menu"]').innerHTML = docs;
+        await delay(25);
+        check(count('.deepshare-menu-md-button') === 1 && !$('.deepshare-export-full-word'), '单条更多菜单延迟加载与整段隔离');
+        $('.deepshare-menu-md-button').click();
+        await delay(25);
+        check(await markdown === '5', '单条 Markdown 内容');
+        $('.math-inline').click();
+        check(formula === 'x+1' && $('.math-inline').dataset.geminiMathCopyEnabled, '公式注入和复制');
+        await open($('bard-sidenav button'), plain(docs + del));
+        check(!$('.deepshare-gemini-menu-item'), '真实侧栏不注入');
+        await open(wide, plain(del));
+        check(!$('.deepshare-gemini-menu-item'), '仅有删除按钮时不注入');
+        const gemItem = id => '<gem-menu-item role="menuitem" data-test-id="' + id + '"><span>item</span></gem-menu-item>';
+        const classic = '<div class="cdk-overlay-pane"><gem-menu role="menu">' +
+            ['share-button','unpin-button','rename-button'].map(gemItem).join('') + '</gem-menu></div>';
+        await open($('bard-sidenav button'), classic);
+        check(!$('.deepshare-gemini-menu-item'), '侧栏打开的独立浮层不注入');
+        await open($('conversation-actions-icon button'), classic);
+        check(pair(), '经典 gem-menu 已置顶对话');
+        await open($('conversation-actions-icon button'), '<div class="mat-mdc-menu-panel conversation-actions-menu" role="menu"><div class="mat-mdc-menu-content"><button class="mat-mdc-menu-item" data-test-id="pin-button">Pin</button></div></div>');
+        check(pair() && count('.mat-mdc-menu-content .deepshare-gemini-menu-item') === 2, 'Material 菜单');
+        turns.innerHTML = '<user-query><div class="query-text">问题</div></user-query>' +
+            '<model-response><message-content>经典回答</message-content><message-actions><div class="buttons-container-v2">' +
+            '<copy-button><gem-icon-button class="lm-enabled"><button aria-label="复制">Copy</button></gem-icon-button></copy-button>' +
+            '<gem-icon-button data-test-id="more-menu-button"><button>More</button></gem-icon-button></div></message-actions></model-response>';
+        await delay(30);
+        check(count('.deepshare-gemini-docx-btn') === 1, '经典回复工具栏仅一个 Word');
+        $('model-response .deepshare-gemini-docx-btn button').click();
+        await delay(25);
+        check(docx === '经典回答', '经典回复 Word 提取');
+        await open($('gem-icon-button[data-test-id="more-menu-button"] button'), '<gem-menu role="menu">' +
+            ['branch-button','export-docs-button','export-gmail-button'].map(gemItem).join('') + '</gem-menu>');
+        check(count('.deepshare-menu-md-button') === 1 && !$('.deepshare-export-full-md'), '经典单条回复更多菜单');
+        $('.deepshare-menu-md-button').click();
+        await delay(25);
+        check(await markdown === '经典回答', '经典单条 Markdown 提取');
+        turns.innerHTML = '<article data-author="user">Other</article><article data-author="assistant"><p>Answer</p>' + actions + '</article>';
+        await open(wide, plain(docs + del));
+        $('.deepshare-export-full-word').click();
+        await delay(90);
+        check(count('.gemini-message-checkbox') === 2 && count('.deepshare-gemini-docx-btn') === 1, '无本地化标题的结构化消息');
+        $('.cancel-selection').click();
+        check(!$('.gemini-message-checkbox') && !$('.gemini-selection-bar'), '取消选择后清理');
+        // 同时使用两种测试属性，回答正文与 toolbar 在同一 section，正文没有说话人标题。
+        const chatPair = i => '<div><section data-test-id="user-query"><div data-testid="user-prompt-bubble">' +
+            '<div data-testid="user-prompt-content"><p>提问' + i + '</p><p>第二行</p></div>' +
+            '<button>展开问题</button></div><div data-testid="user-turn-actions">提示文字</div></section>' +
+            '<section data-test-id="model-response" data-turn-status="settled" style="display:flex;flex-direction:column">' +
+            '<div data-model-response-turn-id="r' + i + '" data-inline-copy-host><div data-inline-copy-host>' +
+            '<h3>解题' + i + '</h3><p>回答' + i + '</p><div><button aria-label="复制">复制表格</button><button aria-label="下载"></button></div>' +
+            '<pre><code>代码</code><button aria-label="复制">复制代码</button></pre>' +
+            '</div></div><div role="toolbar" data-testid="chat-response-action-bar"><div><button aria-label="有帮助"></button>' +
+            '<button data-testid="response-copy-button" aria-label="复制回答" style="--x-width:32px;--x-height:32px"><span aria-hidden="true" style="font-size:18px">content_copy</span></button>' +
+            '<span><button data-testid="response-more-button" aria-label="显示更多选项"><svg></svg></button></span>' +
+            '</div>工具提示</div></section></div>';
+        turns.innerHTML = chatPair(1) + chatPair(2) + '<div hidden>' + chatPair(3) + '</div>';
+        await delay(30);
+        check(count('.deepshare-gemini-docx-btn') === 2 && !$('[data-model-response-turn-id] .deepshare-gemini-docx-btn'), '不在表格、代码或隐藏副本旁注入按钮');
+        turns.lastElementChild.hidden = false;
+        await delay(30);
+        check(count('.deepshare-gemini-docx-btn') === 3, '未进入选择模式时，仅切换隐藏属性也能补齐按钮');
+        turns.lastElementChild.hidden = true;
+        await open(wide, plain(docs + del));
+        $('.deepshare-export-full-word').click();
+        await delay(110);
+        const selected = () => Array.from(document.querySelectorAll('.gemini-message-checkbox:checked')).map(el => el.dataset.role).join(',');
+        check(selected() === 'user,assistant,user,assistant' && $('.gemini-bar-count').textContent === '已选择 4 项',
+            '新版的两轮问答各识别一次，排除隐藏副本');
+        check(count('section > .gemini-message-checkbox-wrapper') === 4 &&
+            getComputedStyle($('section[data-test-id="model-response"]')).display === 'flex', '复选框位于区块，保留原生布局');
+        $('[data-testid="user-prompt-bubble"] button').click();
+        $('[data-testid="response-copy-button"]').click();
+        check(count('.gemini-message-checkbox:checked') === 4, '展开问题和复制回答不会切换选中状态');
+        $('[data-testid="user-prompt-content"] p').click();
+        check(selected() === 'assistant,user,assistant', '点击问题正文只取消当前一条');
+        $('.gemini-message-checkbox').click();
+        check(count('.gemini-message-checkbox:checked') === 4, '点击复选框恢复单条选择');
+        turns.lastElementChild.hidden = false;
+        await delay(30);
+        check(count('.gemini-message-checkbox:checked') === 6, '全选时包含刚显示的问题和回答');
+        turns.lastElementChild.hidden = true;
+        await delay(30);
+        check(count('.gemini-message-checkbox:checked') === 4 && !turns.lastElementChild.querySelector('.gemini-message-checkbox'), '隐藏的对话分支不会混入选择结果');
+        $('.select-all-toggle').click();
+        check(!selected() && $('.confirm-export').disabled && $('.gemini-bar-count').textContent === '已选择 0 项', '取消全选后计数归零');
+        $('.select-all-user').click();
+        check(selected() === 'user,user' && $('.gemini-bar-count').textContent === '已选择 2 项', '仅全选问题');
+        $('.select-all-assistant').click();
+        $('.select-all-user').click();
+        check(selected() === 'assistant,assistant' && !$('.confirm-export').disabled, '仅全选回答');
+        $('.confirm-export').click();
+        await delay(25);
+        check(docx.includes('### 解题1') && docx.includes('回答2') && !/提问|工具提示|复制回答|展开问题/.test(docx), '新版导出仅含回答正文');
+        await open(narrow, plain(docs + del));
+        $('.deepshare-export-full-md').click();
+        await delay(110);
+        $('.select-all-assistant').click();
+        $('.confirm-export').click();
+        await delay(25);
+        const prompts = await markdown;
+        check(prompts.includes('提问1') && prompts.includes('提问2') && prompts.match(/第二行/g)?.length === 2 &&
+            !/展开问题|提示文字|回答/.test(prompts), '新版多行问题无截断、无重复');
+        const visibleToolbars = [...turns.querySelectorAll('[role="toolbar"]')].filter(row => !row.closest('[hidden]'));
+        check(visibleToolbars.length === 2 && visibleToolbars.every(row => row.querySelectorAll('.deepshare-gemini-docx-btn').length === 1) &&
+            !$('#turns pre .deepshare-gemini-docx-btn'), '新版每个可见回答工具栏仅对应一个 Word 按钮');
+        const wordButton = $('[data-testid="response-copy-button"] + .deepshare-gemini-docx-btn button');
+        check(getComputedStyle(wordButton).width === '32px' && getComputedStyle(wordButton.querySelector('svg')).width === '18px', 'Word 紧邻复制，沿用按钮和图标尺寸');
+        $('#turns > div:nth-child(2) .deepshare-gemini-docx-btn button').click();
+        await delay(25);
+        check(docx.includes('回答2') && !/提问|回答1|工具提示/.test(docx), '新版单条 Word 只取当前回答');
+        await open($('[data-testid="response-more-button"] svg'), plain(docs));
+        check(count('.deepshare-menu-md-button') === 1 && !pair(), '新版单条更多菜单与顶部菜单分离');
+        $('.deepshare-menu-md-button').click();
+        await delay(25);
+        const single = await markdown;
+        check(single.includes('回答1') && !/提问|回答2|工具提示/.test(single), '新版单条 Markdown 只取当前回答');
+        const row = (id, icon, label, attr = 'data-testid') =>
+            '<div class="font-item" role="menuitem" ' + attr + '="' + id + '"><span>' + icon + '</span><div>' + label + '</div></div>';
+        const docsItem = row('response-export-docs-item', 'docs', 'ドキュメントにエクスポート');
+        const gmailItem = row('response-export-gmail-item', 'gmail', '下書きを作成', 'data-test-id');
+        const aligned = item => {
+            const native = $('.font-item');
+            const rect = e => e.getBoundingClientRect();
+            return rect(item).height === 37 && rect(item.firstElementChild).width === 18 &&
+                rect(item.firstElementChild).left === rect(native.firstElementChild).left &&
+                rect(item.lastElementChild).left === rect(native.lastElementChild).left &&
+                getComputedStyle(item.lastElementChild).fontSize === '14px';
+        };
+        await open($('[data-testid="response-more-button"]'), plain(docsItem + gmailItem));
+        check(aligned($('.deepshare-menu-md-button')) && !pair(), '回答菜单按原生字体图标对齐，无需中英文关键词');
+        await open($('#turns > div:nth-child(2) [data-testid="response-more-button"]'), plain(gmailItem));
+        check(count('.deepshare-menu-md-button') === 1 && !pair(), '回答菜单只有 Gmail 入口时也可导出');
+        $('.deepshare-menu-md-button').click();
+        await delay(30);
+        check((await markdown).includes('回答2') && !(await markdown).includes('回答1'), '切换更多菜单后 Markdown 绑定新回答');
+        const topMenu = plain(row('export-to-docs-button', 'docs', '导出到 Google 文档', 'data-test-id') + row('delete-button','delete','删除'));
+        await open(wide, topMenu);
+        check(pair() && aligned($('.deepshare-export-full-word')) && aligned($('.deepshare-export-full-md')) &&
+            !$('.deepshare-menu-md-button'), '右上角菜单同时兼容两种属性，Word 和 Markdown 都与原生行对齐');
+        const sampleBlock = document.createElement('section');
+        sampleBlock.innerHTML = '<div data-model-response-turn-id="sample"><div data-testid="code-block">' +
+            '<div data-suppress-highlight-to-ask><span>Python</span><button>复制</button></div>' +
+            '<pre><code data-testid="code-content">print(1)</code></pre></div></div>';
+        check(window.DeepShareGeminiDom.extractTurn(sampleBlock, 'assistant') === '```python\nprint(1)\n```', '代码块保留语言和内容，不重复导出操作栏');
+
+        // 首次渲染只有一轮，上滚时再分批挂载之前的消息。
+        turns.innerHTML = '<div data-testid="older-turns-placeholder"></div><article><h1>标题</h1>' + chatPair(2) + '</article>';
+        turns.style.cssText = 'height:120px;overflow-y:scroll';
+        let clickedHeading = false;
+        $('article h1').onclick = () => { clickedHeading = true; };
+        turns.addEventListener('scroll', () => {
+            $('article h1').insertAdjacentHTML('afterend', chatPair(1));
+            $('[data-testid="older-turns-placeholder"]').remove();
+            turns.style.cssText = '';
+        }, { once: true });
+        $('.deepshare-export-full-word').click();
+        await delay(850);
+        check(!clickedHeading && selected() === 'user,assistant,user,assistant', '存在历史占位时，短对话也尝试上滚加载，不点击标题');
+        $('.confirm-export').click();
+        await delay(30);
+        check(docx.includes('提问1') && docx.includes('回答2') && docx.indexOf('回答1') < docx.indexOf('提问2'), '历史加载后整段导出按问答顺序排列');
+
+        // 预加载响应按事件 ID 分片，顺序与页面相反；不同版本只导出当前选中的完整回答。
+        turns.innerHTML = chatPair(1) + chatPair(2) + chatPair(3);
+        const raw1 = '### 解题1\n\n**回答1** $a+b$\n\n```python\n代码\n```\n\n```mermaid\nflowchart LR\n A-->B\n```';
+        const raw2 = '### 解题2\n\n*回答2*\n\n```text\n代码\n```';
+        const source = (id, text, state = 'STATE_COMPLETE') => ({node: {
+            currentTurnIdentifiers: {requestId: id},
+            response: {selectedResponseId: 'active', finalResponse: true, modelResponses: [
+                {responseId: 'old', textResponse: {text: '旧版本'}, completeness: {state: 'STATE_COMPLETE'}},
+                {responseId: 'active', textResponse: {text}, completeness: {state}}
+            ]}
+        }});
+        const preload = events => {
+            const tag = document.createElement('script');
+            tag.type = 'application/json';
+            tag.setAttribute('data-bg3-relay-preload', '');
+            tag.textContent = JSON.stringify({events});
+            document.head.append(tag);
+            return tag;
+        };
+        const payload = edges => JSON.stringify([{data: {viewer: {conversationTurns: {edges}}}}]);
+        const chunk = (id, text) => ({id, kind: 'chunk', chunk: text});
+        const json = payload([source('r2', raw2), source('r1', raw1), source('r3', '未完成', 'STATE_STREAMING')]);
+        const fragments = [preload([chunk('a', json.slice(0, 60))]), preload([chunk('x', '{bad')]),
+            preload([chunk('a', json.slice(60, -1))]), preload([chunk('a', ']'), {id:'a',kind:'complete'}])];
+        await delay(40);
+        const responses = [...turns.querySelectorAll('section[data-test-id="model-response"]')];
+        const get = i => window.DeepShareGeminiDom.extractTurn(responses[i], 'assistant');
+        check(get(0) === raw1 && get(1) === raw2 && get(2).includes('回答3'), '按消息 ID 解析分片，只取当前版本，未完成消息独立回退');
+        responses[0].querySelector('.deepshare-gemini-docx-btn button').click();
+        await delay(35);
+        check(docx === raw1, '单条 Word 使用完整原始 Markdown');
+        await open(responses[0].querySelector('[data-testid=response-more-button]'), plain(docsItem));
+        $('.deepshare-menu-md-button').click();
+        await delay(35);
+        check(await markdown === raw1, '单条 Markdown 原样保留公式、代码和 Mermaid');
+        await open(wide, topMenu);
+        $('.deepshare-export-full-word').click();
+        await delay(100);
+        $('.select-all-user').click();
+        $('.confirm-export').click();
+        await delay(35);
+        check(docx.includes(raw1) && docx.includes(raw2) && docx.includes('回答3') && !/提问|旧版本|未完成/.test(docx) &&
+            docx.indexOf(raw1) < docx.indexOf(raw2), '只选回答导出 Word，原始内容和回退正文按页面顺序拼接');
+        await open(wide, topMenu);
+        $('.deepshare-export-full-md').click();
+        await delay(100);
+        responses[1].querySelector('.gemini-message-checkbox').click();
+        $('.confirm-export').click();
+        await delay(35);
+        const mixed = await markdown;
+        check(mixed.includes('提问2') && mixed.includes(raw1) && mixed.includes('回答3') &&
+            !/回答2|旧版本|未完成/.test(mixed), '混选 Markdown 不会带入未选中的原始回答');
+        await open(wide, topMenu);
+        $('.deepshare-export-full-md').click();
+        await delay(100);
+        $('.confirm-export').click();
+        await delay(35);
+        const every = await markdown;
+        check(every.includes(raw1) && every.includes(raw2) && every.indexOf('提问1') < every.indexOf(raw1) &&
+            every.indexOf(raw1) < every.indexOf('提问2') && every.indexOf('提问2') < every.indexOf(raw2),
+            '整段 Markdown 同时保留问题、角色和原始回答');
+        responses[0].dataset.turnStatus = 'streaming';
+        check(!get(0).includes('mermaid'), '流式生成时不读取旧预载结果');
+        responses[0].dataset.turnStatus = 'settled';
+        responses[0].querySelector('p').textContent = '重新生成的正文';
+        check(get(0).includes('重新生成的正文') && !get(0).includes('mermaid'), '重新生成后即使消息 ID 没变，也不导出旧回答');
+        responses[0].querySelector('p').textContent = '回答1';
+        const conflict = preload([chunk('b', payload([source('r1', raw1 + '冲突')]))]);
+        check(!get(0).includes('mermaid'), '同一 ID 有相互冲突的版本时回退');
+        conflict.remove();
+        fragments.pop().remove();
+        check(!get(0).includes('mermaid'), '分片不完整时使用当前页面，不复用上次的索引');
+        fragments.forEach(f => f.remove());
+        sampleBlock.innerHTML = '<div data-model-response-turn-id="plain"><ol><li><div data-hide-from-message-actions><span>1.</span></div><p>测试</p></li></ol>' +
+            '<table><thead><tr><th>标题</th></tr></thead><tbody><tr><td><b>粗体</b><i>斜体</i></td></tr></tbody></table></div>';
+        const plainText = window.DeepShareGeminiDom.extractTurn(sampleBlock, 'assistant');
+        check(plainText.startsWith('1. 测试') && plainText.includes('**粗体***斜体*'), '页面回退不会重复编号并保留表格加粗和斜体');
+        turns.innerHTML = '<div id="extended-response-markdown-content"><h1>Canvas</h1><p>Canvas body</p></div><button data-test-id="export-menu-button">Export</button>';
+        await delay(25);
+        await open($('[data-test-id="export-menu-button"]'), '<gem-menu role="menu" panelclass="share-dropdown-menu">' + gemItem('export-to-docs-button') + '</gem-menu>');
+        check(count('.deepshare-canvas-docx-button') === 1 && count('.deepshare-canvas-md-button') === 1 && !$('.deepshare-export-full-word'), 'Canvas 与整段导出隔离');
+        $('.deepshare-canvas-docx-button gem-menu-item').click();
+        await delay(25);
+        check(docx.includes('Canvas body'), 'Canvas 内容提取');
+        await open($('[data-test-id="export-menu-button"]'), '<div class="mat-mdc-menu-panel"><div class="mat-mdc-menu-content">' + gemItem('export-to-docs-button') + '</div></div>');
+        check(count('.deepshare-canvas-md-button') === 1 && !$('.deepshare-export-full-md'), 'Deep Research 独立菜单');
+        if (loadErrors.length) throw new Error(loadErrors.join('\n'));
+        results.textContent = passed.join('\n') + '\n全部通过 ' + passed.length;
+    } catch (error) {
+        results.textContent = passed.join('\n') + '\nFAIL ' + error.stack;
+    }
+})();
+</script>

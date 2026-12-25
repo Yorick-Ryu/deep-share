@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const extractor = fs.readFileSync('scripts/extractGeminiContent.js', 'utf8');
+const geminiDom = fs.readFileSync('scripts/geminiDom.js', 'utf8');
 const menu = fs.readFileSync('scripts/injectGeminiExportMenu.js', 'utf8');
 
 function element(tagName, classes, children, attrs = {}) {
@@ -61,6 +62,7 @@ async function exportSelected(turns, includeGeminiChatLink = false) {
         }
     });
     vm.runInContext(extractor, context);
+    vm.runInContext(geminiDom, context);
     vm.runInContext(menu.replace(/\}\)\(\);\s*$/, "selectedFormat = 'docx'; transitionSelectionBarToActive(); })();"), context);
     await confirm.click({ target: confirm });
     return result;
@@ -123,7 +125,7 @@ test('attaches checkboxes to late turns without resetting or expanding a partial
         });
         onChange();
     }
-    vm.runInNewContext(menu.replace(/\}\)\(\);\s*$/, 'isSelectionMode = true; })();'), {
+    vm.runInNewContext(geminiDom + '\n' + menu.replace(/\}\)\(\);\s*$/, 'isSelectionMode = true; })();'), {
         document, window: { location: { href: '/app/test', pathname: '/app/test' } },
         MutationObserver: class {
             constructor(fn) { this.fn = fn; }
@@ -138,4 +140,49 @@ test('attaches checkboxes to late turns without resetting or expanding a partial
     addTurn('MODEL-RESPONSE');
     assert.deepEqual(turns.map(t => t.box.checked), [false, false]);
     assert.equal(confirm.disabled, true);
+});
+
+test('share page adds one pair of Canvas buttons and forwards both actions only on /share/', async () => {
+    const script = fs.readFileSync('scripts/injectGeminiShareExportButtons.js', 'utf8');
+    const calls = [];
+    const groups = [];
+    const container = { querySelector: () => groups[0] };
+    const native = {
+        closest: selector => selector === '.action-buttons' && container,
+        insertAdjacentElement(pos, group) {
+            assert.equal(pos, 'beforebegin');
+            groups.push(group);
+        }
+    };
+    const location = new URL('https://gemini.google.com/app/test');
+    let observe;
+    vm.runInNewContext(script, {
+        location,
+        window: { DeepShareGeminiCanvasExport: {
+            exportWord: async button => calls.push(['word', button.disabled]),
+            exportMarkdown: async () => calls.push(['md'])
+        } },
+        chrome: { i18n: { getMessage: key => key } },
+        MutationObserver: class { constructor(fn) { observe = fn; } observe() {} },
+        setTimeout: fn => fn(),
+        document: {
+            body: {},
+            querySelector: selector => selector.includes('copy-canvas-button') && native,
+            createElement: () => ({
+                style: {}, setAttribute() {},
+                append(...buttons) { this.buttons = buttons; },
+                addEventListener(name, handler) { this[name] = handler; }
+            })
+        }
+    });
+    assert.equal(groups.length, 0);
+    location.pathname = '/share/test';
+    observe();
+    observe();
+    assert.equal(groups.length, 1);
+    for (const button of groups[0].buttons) {
+        await button.click({ currentTarget: button, stopPropagation() {}, preventDefault() {} });
+        assert.equal(button.disabled, false);
+    }
+    assert.deepEqual(calls, [['word', true], ['md']]);
 });

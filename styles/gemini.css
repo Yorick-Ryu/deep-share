@@ -171,9 +171,12 @@
 .deepshare-gemini-docx-btn--new-ui {
     width: 32px;
     height: 32px;
+    flex-shrink: 0;
+    vertical-align: middle;
 }
 
 .deepshare-gemini-new-ui-icon-btn {
+    box-sizing: border-box;
     width: 32px;
     height: 32px;
     min-width: 32px;
@@ -216,9 +219,14 @@
 .gemini-selection-mode .deepshare-gemini-turn {
     cursor: pointer;
     position: relative;
+    box-sizing: border-box;
     padding-left: 48px !important;
-    display: block;
     transition: padding-left 0.3s cubic-bezier(0.2, 0, 0, 1), background-color 0.2s ease;
+}
+
+.gemini-selection-mode user-query,
+.gemini-selection-mode model-response {
+    display: block;
 }
 
 /* 复选框进入动画 */
@@ -429,9 +437,41 @@
 }
 
 .deepshare-gemini-menu-item:not(.mat-mdc-menu-item):not(gem-menu-item) svg {
-    width: 20px;
-    height: 20px;
+    width: var(--ds-menu-icon-size, 20px);
+    height: var(--ds-menu-icon-size, 20px);
     flex: 0 0 auto;
+}
+
+.deepshare-gemini-menu-item.deepshare-gemini-plain-item:not(.mat-mdc-menu-item) {
+    --ds-menu-icon-size: 16px;
+    min-height: 37px;
+    flex-shrink: 0;
+    gap: 8px;
+    color: inherit;
+    padding: 0 8px;
+    font-size: inherit;
+    white-space: nowrap;
+    border-radius: 8px;
+}
+
+.deepshare-gemini-plain-item > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 原生弹层有时按插入前的高度限高，保留底部菜单项的滚动入口。 */
+div[role="menu"]:has(.deepshare-gemini-plain-item) {
+    overflow-y: auto !important;
+    overscroll-behavior: contain;
+}
+
+.deepshare-gemini-plain-item:focus-visible {
+    outline: 2px solid currentColor !important;
+    outline-offset: -2px;
+}
+
+body > .gemini-selection-bar {
+    position: fixed;
 }
 
 /* Gemini Export Loading Bar Styles */
@@ -450,10 +490,37 @@
 
 .gemini-selection-bar.is-active {
     transition: all 0.5s cubic-bezier(0.4, 0, 0.2, 1);
-    max-width: 1000px;
+    box-sizing: border-box;
+    max-width: min(1000px, 100vw - 24px);
     max-height: 80px;
     /* Provides enough room for buttons to determine actual height */
     padding: 12px 16px;
+}
+
+/* 窄屏下让确认和取消直接可见，避免藏在横向滚动区域。 */
+@media (max-width: 760px) {
+    .gemini-selection-bar.is-active {
+        width: min(480px, 100vw - 24px);
+        max-height: none;
+        padding: 10px;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .gemini-selection-bar .gemini-bar-count {
+        min-width: 0;
+        margin: 0;
+    }
+
+    .gemini-selection-bar .gemini-bar-btn {
+        padding: 5px;
+        height: auto;
+        min-height: 40px;
+        border-radius: 16px;
+    }
 }
 
 .gemini-bar-loading-text {
